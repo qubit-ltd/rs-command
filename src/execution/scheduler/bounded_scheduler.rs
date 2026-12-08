@@ -441,7 +441,8 @@ impl BoundedScheduler {
         }
     }
 
-    /// Waits for work using the domain worker's timeout callback recovery policy.
+    /// Waits for work using the domain worker's timeout callback recovery
+    /// policy.
     ///
     /// The callback's panic hook still observes a panic, and its failed job is
     /// removed before this method continues. Direct scheduler callers use
@@ -451,10 +452,11 @@ impl BoundedScheduler {
     }
 
     /// Performs the wait next step in the managed command execution lifecycle.
-    fn wait_next_inner(
-        &self,
-        recover_timeout_callback_panics: bool,
-    ) -> Option<(ScheduledJob, Reservation)> {
+    ///
+    /// # Parameters
+    /// * `recover_timeout_callback_panics`: Whether a worker resumes dispatch
+    ///   after the panic hook reports a timeout callback panic.
+    fn wait_next_inner(&self, recover_timeout_callback_panics: bool) -> Option<(ScheduledJob, Reservation)> {
         let mut s = self.0.state.lock().unwrap();
         loop {
             if let Some((token, stop)) = request_expired_stop(&mut s) {
@@ -498,18 +500,12 @@ impl BoundedScheduler {
                 return None;
             }
             let has_deadline = s.workers.jobs.iter().any(|q| {
-                s.records.get(&q.permit.token).is_some_and(|r| {
-                    r.deadline
-                        .as_ref()
-                        .is_some_and(|context| context.deadline().is_some())
-                })
+                s.records
+                    .get(&q.permit.token)
+                    .is_some_and(|r| r.deadline.as_ref().is_some_and(|context| context.deadline().is_some()))
             });
             if has_deadline {
-                let (ns, _) = self
-                    .0
-                    .changed
-                    .wait_timeout(s, CLOCK_RECHECK_INTERVAL)
-                    .unwrap();
+                let (ns, _) = self.0.changed.wait_timeout(s, CLOCK_RECHECK_INTERVAL).unwrap();
                 s = ns
             } else {
                 s = self.0.changed.wait(s).unwrap()
@@ -651,9 +647,7 @@ fn deliver_timeout_stop(
     token: u64,
     stop: Arc<dyn crate::execution::StopPort>,
 ) -> Result<(), Box<dyn std::any::Any + Send>> {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        stop.request_stop(StopReason::Timeout)
-    }));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop.request_stop(StopReason::Timeout)));
     match result {
         Ok(()) => {
             timeout_stop_delivered(shared, token);
