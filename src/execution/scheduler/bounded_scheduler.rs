@@ -117,6 +117,19 @@ impl BoundedScheduler {
     /// # Parameters
     /// * `input_bytes`: Supplies the input bytes value used by this operation.
     /// * `waker`: Supplies the waker value used by this operation.
+    ///
+    /// # Returns
+    /// `Ok(None)` means capacity is currently available and no waiter was
+    /// registered. `Ok(Some(id))` means capacity is full and `id` identifies
+    /// a registered waiter; call [`cancel_waiter`](Self::cancel_waiter) when
+    /// that registration is no longer needed. The registration does not
+    /// reserve capacity.
+    ///
+    /// # Errors
+    /// Returns [`CapacityFailure::Closed`] if the scheduler is closed,
+    /// [`CapacityFailure::InputBytesExceeded`] if `input_bytes` exceeds the
+    /// absolute queued-input limit, or [`CapacityFailure::QueueFull`] if the
+    /// waiter quota has no free slot.
     pub fn register_waiter_if_full(&self, input_bytes: usize, waker: &Waker) -> Result<Option<u64>, CapacityFailure> {
         let mut s = self.0.state.lock().unwrap();
         if s.closed {
@@ -210,7 +223,15 @@ impl BoundedScheduler {
     ///
     /// # Parameters
     /// * `input_bytes`: Supplies the input bytes value used by this operation.
-    /// * `deadline`: Supplies the deadline value used by this operation.
+    /// * `deadline`: Supplies the optional scope context whose stop state and
+    ///   deadline are observed while waiting.
+    ///
+    /// # Returns
+    /// Returns `true` only when capacity is available at the wait decision
+    /// point, so the caller may attempt a reservation. It does not reserve
+    /// capacity. Returns `false` when the input exceeds the absolute queued
+    /// input limit, the scheduler is closed, the scope is stopped or expired,
+    /// or the waiter quota is exhausted.
     pub fn wait_for_capacity(&self, input_bytes: usize, deadline: Option<OperationContext>) -> bool {
         if input_bytes > self.0.config.max_queued_input_bytes {
             return false;
