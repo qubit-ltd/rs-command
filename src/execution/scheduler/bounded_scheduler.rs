@@ -485,8 +485,8 @@ impl BoundedScheduler {
 fn available(s: &State, c: &CommandExecutionConfig, bytes: usize) -> bool {
     bytes <= c.max_queued_input_bytes
         && s.input_bytes
-        .checked_add(bytes)
-        .is_some_and(|n| n <= c.max_queued_input_bytes)
+            .checked_add(bytes)
+            .is_some_and(|n| n <= c.max_queued_input_bytes)
         && (s.active < c.max_active || s.queued < c.max_queued)
 }
 /// Stores the remove record value used by this execution component.
@@ -560,14 +560,13 @@ fn request_expired_stop(s: &mut State) -> Option<(u64, Arc<dyn crate::execution:
 /// * `shared`: Supplies the shared value used by this operation.
 /// * `token`: Supplies the token value used by this operation.
 /// * `stop`: Timeout callback to invoke without holding scheduler state.
-fn deliver_timeout_stop(
-    shared: &Arc<Shared>,
-    token: u64,
-    stop: Arc<dyn crate::execution::StopPort>,
-) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        stop.request_stop(StopReason::Timeout)
-    }));
+///
+/// # Parameters
+/// * `shared`: Scheduler state shared with worker threads.
+/// * `token`: Token identifying the queued operation.
+/// * `stop`: Callback that requests timeout cancellation.
+fn deliver_timeout_stop(shared: &Arc<Shared>, token: u64, stop: Arc<dyn crate::execution::StopPort>) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop.request_stop(StopReason::Timeout)));
     match result {
         Ok(()) => timeout_stop_delivered(shared, token),
         Err(payload) => {
@@ -586,6 +585,10 @@ fn deliver_timeout_stop(
     }
 }
 /// Clears the pending marker after a timeout callback has returned.
+///
+/// # Parameters
+/// * `shared`: Scheduler state shared with worker threads.
+/// * `token`: Token identifying the queued operation.
 fn timeout_stop_delivered(shared: &Arc<Shared>, token: u64) {
     let mut s = shared.state.lock().unwrap();
     if let Some(q) = s.workers.jobs.iter_mut().find(|q| q.permit.token == token) {

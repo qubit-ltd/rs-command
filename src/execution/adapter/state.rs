@@ -395,15 +395,14 @@ impl PreparedExternalOperation<CommandOutput, CommandError> for AdapterState {
     }
 }
 /// Returns the stable diagnostic for a scheduler activation rejection.
+///
+/// # Parameters
+/// * `reason`: The capacity failure to describe.
 fn enqueue_failure_summary(reason: crate::execution::contracts::CapacityFailure) -> String {
     match reason {
         crate::execution::contracts::CapacityFailure::Closed => "domain scheduler is closed",
-        crate::execution::contracts::CapacityFailure::DeadlineExpired => {
-            "activation deadline expired"
-        }
-        crate::execution::contracts::CapacityFailure::ActiveFull => {
-            "domain scheduler has no active capacity"
-        }
+        crate::execution::contracts::CapacityFailure::DeadlineExpired => "activation deadline expired",
+        crate::execution::contracts::CapacityFailure::ActiveFull => "domain scheduler has no active capacity",
         crate::execution::contracts::CapacityFailure::QueueFull => "domain scheduler queue is full",
         crate::execution::contracts::CapacityFailure::InputBytesExceeded => {
             "activation input exceeds scheduler capacity"
@@ -974,8 +973,7 @@ mod activation_failure_tests {
         let mut handle = first_manager
             .try_submit(OperationOptions::default(), move |scope| {
                 operation_state.bind(scope.id()).unwrap();
-                *activation_result_for_operation.lock().unwrap() =
-                    Some(Arc::clone(&operation_state).activate(scope));
+                *activation_result_for_operation.lock().unwrap() = Some(Arc::clone(&operation_state).activate(scope));
                 Ok::<_, ()>(())
             })
             .unwrap();
@@ -1022,8 +1020,7 @@ mod activation_failure_tests {
         let mut handle = manager
             .try_submit(OperationOptions::default(), move |scope| {
                 operation_state.bind(scope.id()).unwrap();
-                *activation_result_for_operation.lock().unwrap() =
-                    Some(Arc::clone(&operation_state).activate(scope));
+                *activation_result_for_operation.lock().unwrap() = Some(Arc::clone(&operation_state).activate(scope));
                 Ok::<_, ()>(())
             })
             .unwrap();

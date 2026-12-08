@@ -276,10 +276,7 @@ fn test_impossible_input_bytes_waits_return_without_registering_waiters() {
     assert!(scheduler.wait_for_capacity(2, None));
     scheduler.close_admission();
     waiter.join().unwrap();
-    assert_eq!(
-        registration.unwrap_err(),
-        CapacityFailure::InputBytesExceeded
-    );
+    assert_eq!(registration.unwrap_err(), CapacityFailure::InputBytesExceeded);
     assert_eq!(waiters, 0);
     assert_eq!(waiters_after_registration, 0);
     assert!(matches!(result, Ok(false)));
@@ -302,9 +299,7 @@ fn assert_timeout_callback_panic_releases_job(scheduler: &BoundedScheduler) {
 fn test_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_capacity() {
     let scheduler = BoundedScheduler::new(config(1, 1, 1, 8)).unwrap();
     let clock = ManualClock::new();
-    let expired = scheduler
-        .try_reserve_until(3, Some(clock.context(10)))
-        .unwrap();
+    let expired = scheduler.try_reserve_until(3, Some(clock.context(10))).unwrap();
     let later = scheduler.try_reserve(2).unwrap();
     let ran = Arc::new(AtomicUsize::new(0));
     let failed_ran = Arc::new(AtomicUsize::new(0));
@@ -332,10 +327,7 @@ fn test_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_cap
     clock.advance_to(10);
 
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scheduler.try_next()));
-    assert_eq!(
-        *panic.unwrap_err().downcast::<&str>().unwrap(),
-        "stop callback panic"
-    );
+    assert_eq!(*panic.unwrap_err().downcast::<&str>().unwrap(), "stop callback panic");
     assert_eq!(failed_ran.load(Ordering::SeqCst), 0);
     assert_eq!(ran.load(Ordering::SeqCst), 0);
     assert_timeout_callback_panic_releases_job(&scheduler);
@@ -360,9 +352,7 @@ fn test_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_cap
 fn test_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progress() {
     let scheduler = BoundedScheduler::new(config(1, 1, 1, 8)).unwrap();
     let clock = ManualClock::new();
-    let expired = scheduler
-        .try_reserve_until(3, Some(clock.context(10)))
-        .unwrap();
+    let expired = scheduler.try_reserve_until(3, Some(clock.context(10))).unwrap();
     let later = scheduler.try_reserve(2).unwrap();
     let ran = Arc::new(AtomicUsize::new(0));
     let failed_ran = Arc::new(AtomicUsize::new(0));
