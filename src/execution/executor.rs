@@ -2479,6 +2479,8 @@ mod retry_wait_tests {
 
 #[cfg(test)]
 mod worker_start_tests {
+    use std::process::Command as ProcessCommand;
+    use std::process::Stdio;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU64;
@@ -2487,6 +2489,7 @@ mod worker_start_tests {
     use std::task::Waker;
     use std::thread;
     use std::time::Duration;
+    use std::time::Instant;
 
     use qubit_operation::ClockDomainId;
     use qubit_operation::ClockSource;
@@ -2580,6 +2583,14 @@ mod worker_start_tests {
     #[cfg(panic = "unwind")]
     #[test]
     fn test_worker_recovers_from_timeout_callback_panic_and_shuts_down() {
+        run_bounded_test(
+            "execution::executor::worker_start_tests::test_worker_recovers_from_timeout_callback_panic_and_shuts_down",
+            assert_worker_recovers_from_timeout_callback_panic_and_shuts_down,
+        );
+    }
+
+    #[cfg(panic = "unwind")]
+    fn assert_worker_recovers_from_timeout_callback_panic_and_shuts_down() {
         let _hook_lock = PANIC_HOOK_LOCK.lock().unwrap();
         let scheduler = BoundedScheduler::new(CommandExecutionConfig {
             max_active: 1,
@@ -2648,6 +2659,35 @@ mod worker_start_tests {
     }
 
     static PANIC_HOOK_LOCK: Mutex<()> = Mutex::new(());
+
+    fn run_bounded_test(test_name: &str, body: impl FnOnce()) {
+        const CHILD_MARKER: &str = "QUBIT_COMMAND_WORKER_RECOVERY_CHILD";
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            body();
+            return;
+        }
+        let mut child =
+            ProcessCommand::new(std::env::current_exe().expect("test executable should be available"))
+                .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+                .env(CHILD_MARKER, "1")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("worker recovery subprocess should start");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(status) = child.try_wait().expect("child exit should be observable") {
+                assert!(status.success(), "worker recovery subprocess failed: {status}");
+                return;
+            }
+            if Instant::now() >= deadline {
+                child.kill().expect("timed out worker subprocess should be killed");
+                child.wait().expect("timed out worker subprocess should be reaped");
+                panic!("worker recovery subprocess exceeded 15 second deadline");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 #[cfg(test)]

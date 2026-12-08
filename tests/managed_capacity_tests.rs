@@ -42,6 +42,8 @@ use qubit_operation::OperationManager;
 use qubit_operation::OperationOutcome;
 use qubit_operation::StopReason;
 use qubit_operation::TimerRegistration;
+
+mod support;
 struct ManualClock {
     domain: ClockDomainId,
     ticks: AtomicU64,
@@ -297,6 +299,14 @@ fn assert_timeout_callback_panic_releases_job(scheduler: &BoundedScheduler) {
 #[cfg(panic = "unwind")]
 #[test]
 fn test_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_capacity() {
+    support::bounded_test_process::run(
+        "test_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_capacity",
+        assert_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_capacity,
+    );
+}
+
+#[cfg(panic = "unwind")]
+fn assert_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_capacity() {
     let scheduler = BoundedScheduler::new(config(1, 1, 1, 8)).unwrap();
     let clock = ManualClock::new();
     let expired = scheduler.try_reserve_until(3, Some(clock.context(10))).unwrap();
@@ -350,6 +360,14 @@ fn test_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_cap
 #[cfg(panic = "unwind")]
 #[test]
 fn test_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progress() {
+    support::bounded_test_process::run(
+        "test_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progress",
+        assert_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progress,
+    );
+}
+
+#[cfg(panic = "unwind")]
+fn assert_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progress() {
     let scheduler = BoundedScheduler::new(config(1, 1, 1, 8)).unwrap();
     let clock = ManualClock::new();
     let expired = scheduler.try_reserve_until(3, Some(clock.context(10))).unwrap();
@@ -402,6 +420,21 @@ fn test_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progress(
     );
     scheduler.close_admission();
     assert!(scheduler.wait_next().is_none());
+}
+
+#[test]
+fn test_bounded_test_process_kills_and_reaps_hanging_child() {
+    if std::env::var_os("QUBIT_COMMAND_BOUNDED_TEST_CHILD").is_some() {
+        if std::env::var_os("QUBIT_COMMAND_BOUNDED_TEST_HANG").is_some() {
+            loop {
+                std::thread::park();
+            }
+        }
+        return;
+    }
+    support::bounded_test_process::assert_hanging_child_is_reaped(
+        "test_bounded_test_process_kills_and_reaps_hanging_child",
+    );
 }
 #[test]
 fn test_waiter_registration_cancel_and_release_are_race_safe() {

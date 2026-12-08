@@ -11,6 +11,7 @@
 
 #[cfg(not(windows))]
 pub(crate) mod captured_logger;
+pub(crate) mod bounded_test_process;
 pub(crate) mod documentation_dependency_baseline;
 pub(crate) mod documentation_examples;
 #[cfg(target_os = "linux")]
