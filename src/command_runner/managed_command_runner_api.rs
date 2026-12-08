@@ -18,8 +18,6 @@ use crate::CommandRunOptions;
 #[cfg(feature = "async")]
 use crate::CommandSession;
 #[cfg(feature = "async")]
-use crate::CommandSessionApi;
-#[cfg(feature = "async")]
 use crate::CommandStderr;
 #[cfg(feature = "async")]
 use crate::CommandStdin;
@@ -221,8 +219,9 @@ pub trait ManagedCommandRunnerApi {
     /// stdin, stdout, and stderr endpoints were created; it does not mean the
     /// backend prepared the command or spawned the process successfully.
     /// Backend preparation and spawn failures are published through the
-    /// session's operation handle. Use [`CommandSessionApi::take_operation`]
-    /// (or borrow it with [`CommandSessionApi::operation`]) to observe the
+    /// session's operation handle. Use
+    /// [`crate::CommandSessionApi::take_operation`] (or borrow it with
+    /// [`crate::CommandSessionApi::operation`]) to observe the
     /// outcome, then observe settlement separately when cleanup or resource
     /// release matters.
     ///
@@ -256,8 +255,9 @@ pub trait ManagedCommandRunnerApi {
     /// stdin, stdout, and stderr endpoints were created; it does not mean the
     /// backend prepared the resources or spawned the process successfully.
     /// Backend preparation and spawn failures are published through the
-    /// session's operation handle. Use [`CommandSessionApi::take_operation`]
-    /// (or borrow it with [`CommandSessionApi::operation`]) to observe the
+    /// session's operation handle. Use
+    /// [`crate::CommandSessionApi::take_operation`] (or borrow it with
+    /// [`crate::CommandSessionApi::operation`]) to observe the
     /// outcome, then observe settlement separately when cleanup or resource
     /// release matters.
     ///
@@ -356,8 +356,9 @@ pub trait ManagedCommandRunnerApi {
     /// stdin, stdout, and stderr endpoints were created; it does not mean the
     /// backend prepared the command or spawned the process successfully.
     /// Backend preparation and spawn failures are published through the
-    /// session's operation handle. Use [`CommandSessionApi::take_operation`]
-    /// (or borrow it with [`CommandSessionApi::operation`]) to observe the
+    /// session's operation handle. Use
+    /// [`crate::CommandSessionApi::take_operation`] (or borrow it with
+    /// [`crate::CommandSessionApi::operation`]) to observe the
     /// outcome, then observe settlement separately when cleanup or resource
     /// release matters.
     ///
@@ -394,8 +395,9 @@ pub trait ManagedCommandRunnerApi {
     /// stdin, stdout, and stderr endpoints were created; it does not mean the
     /// backend prepared the resources or spawned the process successfully.
     /// Backend preparation and spawn failures are published through the
-    /// session's operation handle. Use [`CommandSessionApi::take_operation`]
-    /// (or borrow it with [`CommandSessionApi::operation`]) to observe the
+    /// session's operation handle. Use
+    /// [`crate::CommandSessionApi::take_operation`] (or borrow it with
+    /// [`crate::CommandSessionApi::operation`]) to observe the
     /// outcome, then observe settlement separately when cleanup or resource
     /// release matters.
     ///

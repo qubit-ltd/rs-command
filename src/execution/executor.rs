@@ -2666,14 +2666,13 @@ mod worker_start_tests {
             body();
             return;
         }
-        let mut child =
-            ProcessCommand::new(std::env::current_exe().expect("test executable should be available"))
-                .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
-                .env(CHILD_MARKER, "1")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("worker recovery subprocess should start");
+        let mut child = ProcessCommand::new(std::env::current_exe().expect("test executable should be available"))
+            .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+            .env(CHILD_MARKER, "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("worker recovery subprocess should start");
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if let Some(status) = child.try_wait().expect("child exit should be observable") {
