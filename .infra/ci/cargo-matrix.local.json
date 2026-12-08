@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "checks": [
+    {
+      "name": "async",
+      "commands": ["check", "test", "doc"],
+      "defaultFeatures": false,
+      "features": ["async"]
+    },
+    {
+      "name": "no-default-features",
+      "commands": ["check", "test", "doc"],
+      "defaultFeatures": false,
+      "features": []
+    }
+  ]
+}
