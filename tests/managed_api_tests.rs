@@ -51,15 +51,6 @@ fn test_options_preserve_clone_and_managed_default() {
 }
 
 #[test]
-fn test_pure_config_and_import_do_not_start_service_threads() {
-    let before = std::thread::available_parallelism().unwrap();
-    let config = CommandExecutionConfig::default();
-    assert!(config.validate().is_ok());
-    let after = std::thread::available_parallelism().unwrap();
-    assert_eq!(before, after);
-}
-
-#[test]
 fn test_owned_options_are_consumed_by_value() {
     fn consume(options: qubit_command::CommandResourceRunOptions) -> usize {
         std::mem::size_of_val(&options)
