@@ -276,8 +276,9 @@ Session 中，调用方关闭 stdin 端点后子进程可观察到 EOF，同时 
 reader 继续 drain。输出限制仍由 runner 的捕获策略决定；managed
 `max_queued_input_bytes` 是历史命名的预留文件字节估算，不限制内存 stdin 或输出。
 
-`request_shutdown` 先关闭 scheduler 接纳，再请求 manager shutdown。调用方必须在
-返回的 shutdown handle 仍为 pending 时继续观察；单次快照或 sleep 不能证明 worker、
+`request_shutdown` 先关闭此 executor 的 scheduler 接纳，再请求 executor operation
+group shutdown。返回的 handle 观察该 group 的关闭状态。调用方必须在 handle 仍为
+pending 时继续观察；单次快照或 sleep 不能证明 worker、
 reaper owner 或恢复效果已经完成。Windows 成功取消同步 I/O 后仍会 join，该 join
 不受失败请求确认窗口限制。生产路径是否可达的调查仍未解决，见
 [Windows cancellation status](windows-cancellation-status.md)。

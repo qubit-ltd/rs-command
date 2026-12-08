@@ -15,8 +15,16 @@ use crate::session::channel::ByteChannel;
 use crate::session::contracts::StdinEndpointState;
 
 /// Caller-facing input endpoint for a managed command session.
+///
+/// Writes enqueue bytes in a bounded in-memory channel for the session worker
+/// to send to the child pipe. Each write request is limited to 16 KiB; split
+/// larger input into multiple writes. A successful write may accept only a
+/// prefix, so callers must continue with the unwritten bytes. `flush` returns
+/// immediately once bytes have been queued; it does not wait for pipe writes
+/// to finish or for the child to read them. Close the endpoint to send EOF.
 pub struct CommandStdin {
-    /// Async I/O behavior delegated to the underlying bounded channel.
+    /// Async I/O behavior delegated to the underlying bounded channel. Each
+    /// write request accepts at most 16 KiB and may accept a prefix.
     pub(crate) state: Arc<dyn StdinEndpointState>,
     /// Channel whose endpoint lifecycle is tied to this value.
     channel: Arc<ByteChannel>,
@@ -115,7 +123,8 @@ impl qubit_io::AsyncOutput for CommandStdin {
         };
         self.as_mut().get_mut().state.poll_write(cx, slice)
     }
-    /// Forwards the flush request to the endpoint state.
+    /// Completes after bytes have been accepted by the in-memory channel; this
+    /// does not wait for the worker to write them to the child pipe.
     ///
     /// # Parameters
     ///

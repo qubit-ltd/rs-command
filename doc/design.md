@@ -400,9 +400,10 @@ limits still follow the runner's configured capture policy; the managed
 `max_queued_input_bytes` field is a legacy-named estimate of reserved file
 bytes, not an in-memory input or output limit.
 
-`request_shutdown` first closes scheduler admission and then requests manager
-shutdown. Callers must continue observing the returned shutdown handle while
-it is pending; a snapshot or sleep does not establish that workers, reaper
+`request_shutdown` first closes this executor's scheduler admission and then
+requests shutdown of the executor operation group. The returned handle observes
+shutdown for that group. Callers must continue observing it while it is
+pending; a snapshot or sleep does not establish that workers, reaper
 owners, or recovery effects have finished. On Windows, successful synchronous
 I/O cancellation is followed by a join that is not bounded by the failed-call
 confirmation window. The production reachability investigation remains
