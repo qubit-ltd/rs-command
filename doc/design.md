@@ -377,7 +377,7 @@ settled. `CommandOperation` callers observe settlement separately; a
 | Owned stdin/stdout/stderr files | Resource input to `PreparedFiles`, then runner I/O state | Normal finalization closes them; preparation failure retains them for recovery; file commit may already have changed output contents |
 | Reservation owner and lease | Reservation owner retains a lease for runner/recovery cleanup | Accounting is released only when the scheduler record is removed after the final lease; releasing the operation owner alone may leave a lease active |
 | Session endpoints | Submission context keeps endpoints alive while `SessionBridge` connects channels to process workers | Caller closes the stdin writer to signal EOF; stdout/stderr are drained concurrently; endpoints settle when execution and retained owners release the bridge and keepalive |
-| Reaper and recovery handle | Runner transfers uncertain child/helper cleanup to reaper. A rejected handoff keeps the owner with its current bounded execution worker | Successful reaper handoff transfers cleanup responsibility. If the service remains unavailable after one recovery attempt, the current bounded worker performs local cleanup. The worker publishes release after cleanup completes. The lease remains held until upstream settlement completes |
+| Reaper and recovery handle | Runner transfers uncertain child/helper cleanup to reaper. A full queue keeps the owner for backoff and retry; a disconnected pool gets one replacement attempt | First startup failure or failed replacement retains the owner for local cleanup on the current bounded execution worker. The backend may publish the selected outcome before that cleanup finishes, so settlement can remain pending. Release follows actual cleanup; the lease remains held until upstream settlement completes |
 
 Each session stdout/stderr queue remains bounded to 64 KiB. Before the aggregate
 session budget is exceeded, producers wait for queue capacity and advance only
@@ -441,18 +441,16 @@ Read recovery evidence in this order: inspect the manager's overall `SettlementR
 
 The process reaper has four workers and a bounded shared queue. In normal
 operation it accepts cleanup owners and releases them after cleanup completes. A
-full queue uses backoff before retrying handoff. If the service cannot start before
-a managed outcome is published, the observer can retain the local cleanup owner
-and the runner returns its selected outcome. The backend publishes that outcome
-before taking the owner for local cleanup on its existing bounded worker; settlement
-can remain pending until cleanup completes. An initial startup failure can select
-this fallback directly, while a disconnected pool gets one replacement attempt. The existing bounded
-execution worker performs local cleanup if the service remains unavailable.
-Owners already accepted by executor recovery use that same bounded worker for
-service recovery and local fallback. Cleanup can therefore keep that worker
-busy while the operating system finishes real cleanup. The worker publishes
-release after cleanup completes. The retained lease stays alive until upstream
-settlement completes. Executor
+full queue uses backoff before retrying handoff; it does not count as a disconnect.
+If the first startup attempt fails, or a disconnected pool remains unavailable
+after its one replacement attempt, the observer retains the local cleanup owner.
+The backend publishes the selected outcome before the current bounded execution
+worker takes that owner for local cleanup, so the outcome may be visible while
+cleanup is still running and settlement can remain pending. Owners already
+accepted by executor recovery use that same bounded worker for service recovery
+and local fallback. Cleanup can keep that worker busy while the operating system
+finishes real cleanup. Release is published only after cleanup completes. The
+retained lease stays alive until upstream settlement completes. Executor
 recovery advances accepted owners in bounded round-robin steps during normal
 service operation, so one pending owner does not prevent other ready owners
 from progressing.

@@ -18,6 +18,8 @@ use crate::CommandRunOptions;
 #[cfg(feature = "async")]
 use crate::CommandSession;
 #[cfg(feature = "async")]
+use crate::CommandSessionApi;
+#[cfg(feature = "async")]
 use crate::CommandStderr;
 #[cfg(feature = "async")]
 use crate::CommandStdin;
@@ -213,7 +215,16 @@ pub trait ManagedCommandRunnerApi {
         options: CommandResourceRunOptions,
     ) -> impl std::future::Future<Output = Result<crate::CommandOutput, CommandError>> + Send + 'a;
 
-    /// Starts an asynchronous command session.
+    /// Starts an asynchronous command session after managed admission.
+    ///
+    /// A successful return means the operation was admitted and the session
+    /// stdin, stdout, and stderr endpoints were created; it does not mean the
+    /// backend prepared the command or spawned the process successfully.
+    /// Backend preparation and spawn failures are published through the
+    /// session's operation handle. Use [`CommandSessionApi::take_operation`]
+    /// (or borrow it with [`CommandSessionApi::operation`]) to observe the
+    /// outcome, then observe settlement separately when cleanup or resource
+    /// release matters.
     ///
     /// # Parameters
     ///
@@ -227,7 +238,9 @@ pub trait ManagedCommandRunnerApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission or session startup fails.
+    /// Returns a direct error if request snapshotting or executor/manager
+    /// admission fails. After admission, backend resource preparation or
+    /// process spawn failures are reported as the operation outcome instead.
     #[cfg(feature = "async")]
     fn start_session<'a>(
         &'a self,
@@ -236,7 +249,17 @@ pub trait ManagedCommandRunnerApi {
         options: CommandRunOptions,
     ) -> impl std::future::Future<Output = Result<CommandSession, CommandError>> + Send + 'a;
 
-    /// Starts a session using executor-prepared resources.
+    /// Starts a session using executor-prepared resources after managed
+    /// admission.
+    ///
+    /// A successful return means the operation was admitted and the session
+    /// stdin, stdout, and stderr endpoints were created; it does not mean the
+    /// backend prepared the resources or spawned the process successfully.
+    /// Backend preparation and spawn failures are published through the
+    /// session's operation handle. Use [`CommandSessionApi::take_operation`]
+    /// (or borrow it with [`CommandSessionApi::operation`]) to observe the
+    /// outcome, then observe settlement separately when cleanup or resource
+    /// release matters.
     ///
     /// # Parameters
     ///
@@ -250,7 +273,10 @@ pub trait ManagedCommandRunnerApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission or session startup fails.
+    /// Returns a direct error if request snapshotting, resource-byte capacity,
+    /// or executor/manager admission fails. After admission, backend resource
+    /// preparation or process spawn failures are reported as the operation
+    /// outcome instead.
     #[cfg(feature = "async")]
     fn start_session_resources<'a>(
         &'a self,
@@ -323,7 +349,17 @@ pub trait ManagedCommandRunnerApi {
         options: CommandResourceRunOptions,
     ) -> impl std::future::Future<Output = Result<crate::CommandOutput, CommandError>> + Send + 'a;
 
-    /// Starts a command session within an existing operation scope.
+    /// Starts a command session within an existing operation scope after
+    /// managed admission.
+    ///
+    /// A successful return means the operation was admitted and the session
+    /// stdin, stdout, and stderr endpoints were created; it does not mean the
+    /// backend prepared the command or spawned the process successfully.
+    /// Backend preparation and spawn failures are published through the
+    /// session's operation handle. Use [`CommandSessionApi::take_operation`]
+    /// (or borrow it with [`CommandSessionApi::operation`]) to observe the
+    /// outcome, then observe settlement separately when cleanup or resource
+    /// release matters.
     ///
     /// # Parameters
     ///
@@ -338,7 +374,10 @@ pub trait ManagedCommandRunnerApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission or session startup fails.
+    /// Returns a direct error if request snapshotting, scope group binding, or
+    /// executor/manager admission fails. After admission, backend resource
+    /// preparation or process spawn failures are reported as the operation
+    /// outcome instead.
     #[cfg(feature = "async")]
     fn start_session_in<'a>(
         &'a self,
@@ -348,7 +387,17 @@ pub trait ManagedCommandRunnerApi {
         options: CommandRunOptions,
     ) -> impl std::future::Future<Output = Result<CommandSession, CommandError>> + Send + 'a;
 
-    /// Starts a resource-backed session within an operation scope.
+    /// Starts a resource-backed session within an operation scope after
+    /// managed admission.
+    ///
+    /// A successful return means the operation was admitted and the session
+    /// stdin, stdout, and stderr endpoints were created; it does not mean the
+    /// backend prepared the resources or spawned the process successfully.
+    /// Backend preparation and spawn failures are published through the
+    /// session's operation handle. Use [`CommandSessionApi::take_operation`]
+    /// (or borrow it with [`CommandSessionApi::operation`]) to observe the
+    /// outcome, then observe settlement separately when cleanup or resource
+    /// release matters.
     ///
     /// # Parameters
     ///
@@ -363,7 +412,10 @@ pub trait ManagedCommandRunnerApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission or session startup fails.
+    /// Returns a direct error if request snapshotting, resource-byte capacity,
+    /// scope group binding, or executor/manager admission fails. After
+    /// admission, backend resource preparation or process spawn failures are
+    /// reported as the operation outcome instead.
     #[cfg(feature = "async")]
     fn start_session_resources_in<'a>(
         &'a self,
