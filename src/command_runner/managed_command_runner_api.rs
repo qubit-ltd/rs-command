@@ -172,10 +172,9 @@ pub trait ManagedCommandRunnerApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission, outcome observation, settlement
-    /// observation, or command execution fails. Observation failures mean the
-    /// operation result or settlement report could not be read; they do not
-    /// describe a child-process failure.
+    /// Returns an error if submission or outcome observation fails, or if the
+    /// command outcome represents an error. Settlement is awaited, but this
+    /// collecting helper does not return the settlement report or its failure.
     #[cfg(feature = "async")]
     fn run_async<'a>(
         &'a self,
@@ -203,10 +202,9 @@ pub trait ManagedCommandRunnerApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission, outcome observation, settlement
-    /// observation, or command execution fails. Observation failures mean the
-    /// operation result or settlement report could not be read; they do not
-    /// describe a child-process failure.
+    /// Returns an error if submission or outcome observation fails, or if the
+    /// command outcome represents an error. Settlement is awaited, but this
+    /// collecting helper does not return the settlement report or its failure.
     #[cfg(feature = "async")]
     fn run_async_resources<'a>(
         &'a self,
@@ -281,10 +279,9 @@ pub trait ManagedCommandRunnerApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission, outcome observation, settlement
-    /// observation, or command execution fails. Observation failures mean the
-    /// operation result or settlement report could not be read; they do not
-    /// describe a child-process failure.
+    /// Returns an error if submission or outcome observation fails, or if the
+    /// command outcome represents an error. Settlement is awaited, but this
+    /// collecting helper does not return the settlement report or its failure.
     #[cfg(feature = "async")]
     fn run_async_in<'a>(
         &'a self,
@@ -314,10 +311,9 @@ pub trait ManagedCommandRunnerApi {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission, outcome observation, settlement
-    /// observation, or command execution fails. Observation failures mean the
-    /// operation result or settlement report could not be read; they do not
-    /// describe a child-process failure.
+    /// Returns an error if submission or outcome observation fails, or if the
+    /// command outcome represents an error. Settlement is awaited, but this
+    /// collecting helper does not return the settlement report or its failure.
     #[cfg(feature = "async")]
     fn run_async_resources_in<'a>(
         &'a self,
@@ -538,10 +534,9 @@ impl ManagedCommandRunnerApi for crate::CommandRunner {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission, outcome observation, settlement
-    /// observation, or command execution fails. Observation failures mean the
-    /// operation result or settlement report could not be read; they do not
-    /// describe a child-process failure.
+    /// Returns an error if submission or outcome observation fails, or if the
+    /// command outcome represents an error. Settlement is awaited, but this
+    /// collecting helper does not return the settlement report or its failure.
     #[cfg(feature = "async")]
     async fn run_async<'a>(
         &'a self,
@@ -574,10 +569,9 @@ impl ManagedCommandRunnerApi for crate::CommandRunner {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission, outcome observation, settlement
-    /// observation, or command execution fails. Observation failures mean the
-    /// operation result or settlement report could not be read; they do not
-    /// describe a child-process failure.
+    /// Returns an error if submission or outcome observation fails, or if the
+    /// command outcome represents an error. Settlement is awaited, but this
+    /// collecting helper does not return the settlement report or its failure.
     #[cfg(feature = "async")]
     async fn run_async_resources<'a>(
         &'a self,
@@ -659,10 +653,9 @@ impl ManagedCommandRunnerApi for crate::CommandRunner {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission, outcome observation, settlement
-    /// observation, or command execution fails. Observation failures mean the
-    /// operation result or settlement report could not be read; they do not
-    /// describe a child-process failure.
+    /// Returns an error if submission or outcome observation fails, or if the
+    /// command outcome represents an error. Settlement is awaited, but this
+    /// collecting helper does not return the settlement report or its failure.
     #[cfg(feature = "async")]
     async fn run_async_in<'a>(
         &'a self,
@@ -697,10 +690,9 @@ impl ManagedCommandRunnerApi for crate::CommandRunner {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission, outcome observation, settlement
-    /// observation, or command execution fails. Observation failures mean the
-    /// operation result or settlement report could not be read; they do not
-    /// describe a child-process failure.
+    /// Returns an error if submission or outcome observation fails, or if the
+    /// command outcome represents an error. Settlement is awaited, but this
+    /// collecting helper does not return the settlement report or its failure.
     #[cfg(feature = "async")]
     async fn run_async_resources_in<'a>(
         &'a self,
