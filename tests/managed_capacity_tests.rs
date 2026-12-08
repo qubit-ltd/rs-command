@@ -82,6 +82,12 @@ struct Stop;
 impl StopPort for Stop {
     fn request_stop(&self, _: StopReason) {}
 }
+struct PanickingStop;
+impl StopPort for PanickingStop {
+    fn request_stop(&self, _: StopReason) {
+        panic!("stop callback panic");
+    }
+}
 struct RecordingStop(Arc<std::sync::Mutex<Vec<StopReason>>>);
 impl StopPort for RecordingStop {
     fn request_stop(&self, reason: StopReason) {
@@ -241,9 +247,171 @@ fn test_input_bytes_precede_slots_and_are_in_capacity_wait_predicate() {
     assert_eq!(s.try_reserve(1).unwrap_err(), CapacityFailure::InputBytesExceeded);
     let waiting = s.clone();
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || tx.send(waiting.wait_for_capacity(1, None)).unwrap());
+    let waiter = std::thread::spawn(move || tx.send(waiting.wait_for_capacity(1, None)).unwrap());
+    let until = Instant::now() + Duration::from_secs(1);
+    while s.snapshot().waiters == 0 && Instant::now() < until {
+        std::thread::yield_now();
+    }
+    assert_eq!(s.snapshot().waiters, 1);
+    assert!(rx.try_recv().is_err());
     drop(p);
     assert!(rx.recv_timeout(Duration::from_secs(1)).unwrap());
+    waiter.join().unwrap();
+    assert_eq!(s.snapshot().waiters, 0);
+}
+
+#[test]
+fn test_impossible_input_bytes_waits_return_without_registering_waiters() {
+    let scheduler = BoundedScheduler::new(config(1, 1, 1, 2)).unwrap();
+    let waiting = scheduler.clone();
+    let (tx, rx) = mpsc::channel();
+    let waiter = std::thread::spawn(move || tx.send(waiting.wait_for_capacity(3, None)).unwrap());
+    let result = rx.recv_timeout(Duration::from_millis(100));
+    let waiters = scheduler.snapshot().waiters;
+
+    let counter = Arc::new(Counter(AtomicUsize::new(0)));
+    let waker = Waker::from(counter);
+    let registration = scheduler.register_waiter_if_full(3, &waker);
+    let waiters_after_registration = scheduler.snapshot().waiters;
+    assert!(scheduler.wait_for_capacity(2, None));
+    scheduler.close_admission();
+    waiter.join().unwrap();
+    assert_eq!(
+        registration.unwrap_err(),
+        CapacityFailure::InputBytesExceeded
+    );
+    assert_eq!(waiters, 0);
+    assert_eq!(waiters_after_registration, 0);
+    assert!(matches!(result, Ok(false)));
+}
+
+#[cfg(panic = "unwind")]
+fn assert_timeout_callback_panic_releases_job(scheduler: &BoundedScheduler) {
+    assert_eq!(
+        (
+            scheduler.snapshot().active,
+            scheduler.snapshot().queued,
+            scheduler.snapshot().input_bytes,
+        ),
+        (1, 0, 2)
+    );
+}
+
+#[cfg(panic = "unwind")]
+#[test]
+fn test_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_capacity() {
+    let scheduler = BoundedScheduler::new(config(1, 1, 1, 8)).unwrap();
+    let clock = ManualClock::new();
+    let expired = scheduler
+        .try_reserve_until(3, Some(clock.context(10)))
+        .unwrap();
+    let later = scheduler.try_reserve(2).unwrap();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let failed_ran = Arc::new(AtomicUsize::new(0));
+    let failed_job_ran = Arc::clone(&failed_ran);
+    let later_ran = Arc::clone(&ran);
+    scheduler
+        .enqueue(
+            ScheduledJob {
+                run: Box::new(move |_| {
+                    failed_job_ran.fetch_add(1, Ordering::SeqCst);
+                }),
+                stop: Arc::new(PanickingStop),
+            },
+            expired,
+        )
+        .unwrap();
+    scheduler
+        .enqueue(
+            job(move |_| {
+                later_ran.fetch_add(1, Ordering::SeqCst);
+            }),
+            later,
+        )
+        .unwrap();
+    clock.advance_to(10);
+
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scheduler.try_next()));
+    assert_eq!(
+        *panic.unwrap_err().downcast::<&str>().unwrap(),
+        "stop callback panic"
+    );
+    assert_eq!(failed_ran.load(Ordering::SeqCst), 0);
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    assert_timeout_callback_panic_releases_job(&scheduler);
+
+    let (job, permit) = scheduler.try_next().unwrap();
+    (job.run)(permit);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        (
+            scheduler.snapshot().active,
+            scheduler.snapshot().queued,
+            scheduler.snapshot().input_bytes,
+        ),
+        (0, 0, 0)
+    );
+    scheduler.close_admission();
+    assert!(scheduler.wait_next().is_none());
+}
+
+#[cfg(panic = "unwind")]
+#[test]
+fn test_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progress() {
+    let scheduler = BoundedScheduler::new(config(1, 1, 1, 8)).unwrap();
+    let clock = ManualClock::new();
+    let expired = scheduler
+        .try_reserve_until(3, Some(clock.context(10)))
+        .unwrap();
+    let later = scheduler.try_reserve(2).unwrap();
+    let ran = Arc::new(AtomicUsize::new(0));
+    let failed_ran = Arc::new(AtomicUsize::new(0));
+    let failed_job_ran = Arc::clone(&failed_ran);
+    let later_ran = Arc::clone(&ran);
+    scheduler
+        .enqueue(
+            ScheduledJob {
+                run: Box::new(move |_| {
+                    failed_job_ran.fetch_add(1, Ordering::SeqCst);
+                }),
+                stop: Arc::new(PanickingStop),
+            },
+            expired,
+        )
+        .unwrap();
+    scheduler
+        .enqueue(
+            job(move |_| {
+                later_ran.fetch_add(1, Ordering::SeqCst);
+            }),
+            later,
+        )
+        .unwrap();
+    clock.advance_to(10);
+
+    let worker = scheduler.clone();
+    let thread = std::thread::spawn(move || worker.wait_next());
+    assert_eq!(
+        *thread.join().unwrap_err().downcast::<&str>().unwrap(),
+        "stop callback panic"
+    );
+    assert_eq!(failed_ran.load(Ordering::SeqCst), 0);
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    assert_timeout_callback_panic_releases_job(&scheduler);
+
+    let (job, permit) = scheduler.wait_next().unwrap();
+    (job.run)(permit);
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        (
+            scheduler.snapshot().active,
+            scheduler.snapshot().queued,
+            scheduler.snapshot().input_bytes,
+        ),
+        (0, 0, 0)
+    );
+    scheduler.close_admission();
+    assert!(scheduler.wait_next().is_none());
 }
 #[test]
 fn test_waiter_registration_cancel_and_release_are_race_safe() {

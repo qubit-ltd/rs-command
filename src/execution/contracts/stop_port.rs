@@ -10,7 +10,11 @@ use qubit_operation::StopReason;
 
 /// Nonblocking stop-request port held by scheduled domain work.
 pub trait StopPort: Send + Sync {
-    /// Stores the request stop value used by this execution component.
+    /// Requests that scheduled work stop for the supplied reason.
+    ///
+    /// The scheduler invokes this callback without holding its state lock. If
+    /// it panics while reporting a timeout, the panic propagates to the
+    /// dispatching caller and the associated job is removed from the queue.
     ///
     /// # Parameters
     /// * `reason`: Supplies the reason value used by this operation.

@@ -122,6 +122,9 @@ impl BoundedScheduler {
         if s.closed {
             return Err(CapacityFailure::Closed);
         }
+        if input_bytes > self.0.config.max_queued_input_bytes {
+            return Err(CapacityFailure::InputBytesExceeded);
+        }
         if available(&s, &self.0.config, input_bytes) {
             return Ok(None);
         }
@@ -159,6 +162,12 @@ impl BoundedScheduler {
                 s.waiters.remove(id);
             }
             return Err(CapacityFailure::Closed);
+        }
+        if input_bytes > self.0.config.max_queued_input_bytes {
+            if let Some(id) = waiter {
+                s.waiters.remove(id);
+            }
+            return Err(CapacityFailure::InputBytesExceeded);
         }
         if available(&s, &self.0.config, input_bytes) {
             if let Some(id) = waiter {
@@ -203,6 +212,9 @@ impl BoundedScheduler {
     /// * `input_bytes`: Supplies the input bytes value used by this operation.
     /// * `deadline`: Supplies the deadline value used by this operation.
     pub fn wait_for_capacity(&self, input_bytes: usize, deadline: Option<OperationContext>) -> bool {
+        if input_bytes > self.0.config.max_queued_input_bytes {
+            return false;
+        }
         self.wait_for_capacity_registered(input_bytes, deadline)
             .unwrap_or(false)
     }
@@ -244,6 +256,9 @@ impl BoundedScheduler {
         input_bytes: usize,
         context: Option<OperationContext>,
     ) -> Result<WaitOutcome, crate::execution::CommandSubmitWaitFailure> {
+        if input_bytes > self.0.config.max_queued_input_bytes {
+            return Ok(WaitOutcome::Retry);
+        }
         let mut s = self.0.state.lock().unwrap();
         if let Some(outcome) = wait_outcome(s.closed, context.as_ref()) {
             return Ok(outcome);
@@ -399,8 +414,7 @@ impl BoundedScheduler {
             let mut s = self.0.state.lock().unwrap();
             if let Some((token, stop)) = request_expired_stop(&mut s) {
                 drop(s);
-                stop.request_stop(StopReason::Timeout);
-                timeout_stop_delivered(&self.0, token);
+                deliver_timeout_stop(&self.0, token, stop);
                 continue;
             }
             let pos = next_job_position(&s, &self.0.config);
@@ -412,8 +426,7 @@ impl BoundedScheduler {
                 let stop = Arc::clone(&q.job.stop);
                 s.workers.jobs.insert(pos?, q);
                 drop(s);
-                stop.request_stop(StopReason::Timeout);
-                timeout_stop_delivered(&self.0, token);
+                deliver_timeout_stop(&self.0, token, stop);
                 continue;
             }
             promote(&mut s, &mut q);
@@ -470,7 +483,8 @@ impl BoundedScheduler {
 /// * `c`: Supplies the c value used by this operation.
 /// * `bytes`: Supplies the bytes value used by this operation.
 fn available(s: &State, c: &CommandExecutionConfig, bytes: usize) -> bool {
-    s.input_bytes
+    bytes <= c.max_queued_input_bytes
+        && s.input_bytes
         .checked_add(bytes)
         .is_some_and(|n| n <= c.max_queued_input_bytes)
         && (s.active < c.max_active || s.queued < c.max_queued)
@@ -545,6 +559,33 @@ fn request_expired_stop(s: &mut State) -> Option<(u64, Arc<dyn crate::execution:
 /// # Parameters
 /// * `shared`: Supplies the shared value used by this operation.
 /// * `token`: Supplies the token value used by this operation.
+/// * `stop`: Timeout callback to invoke without holding scheduler state.
+fn deliver_timeout_stop(
+    shared: &Arc<Shared>,
+    token: u64,
+    stop: Arc<dyn crate::execution::StopPort>,
+) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stop.request_stop(StopReason::Timeout)
+    }));
+    match result {
+        Ok(()) => timeout_stop_delivered(shared, token),
+        Err(payload) => {
+            let mut s = shared.state.lock().unwrap();
+            let failed = s
+                .workers
+                .jobs
+                .iter()
+                .position(|q| q.permit.token == token)
+                .and_then(|position| s.workers.jobs.remove(position));
+            drop(s);
+            drop(failed);
+            shared.changed.notify_all();
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
+/// Clears the pending marker after a timeout callback has returned.
 fn timeout_stop_delivered(shared: &Arc<Shared>, token: u64) {
     let mut s = shared.state.lock().unwrap();
     if let Some(q) = s.workers.jobs.iter_mut().find(|q| q.permit.token == token) {
@@ -721,8 +762,7 @@ impl Scheduler for BoundedScheduler {
         loop {
             if let Some((token, stop)) = request_expired_stop(&mut s) {
                 drop(s);
-                stop.request_stop(StopReason::Timeout);
-                timeout_stop_delivered(&self.0, token);
+                deliver_timeout_stop(&self.0, token, stop);
                 s = self.0.state.lock().unwrap();
                 continue;
             }
@@ -735,8 +775,7 @@ impl Scheduler for BoundedScheduler {
                     let stop = Arc::clone(&q.job.stop);
                     s.workers.jobs.insert(pos, q);
                     drop(s);
-                    stop.request_stop(StopReason::Timeout);
-                    timeout_stop_delivered(&self.0, token);
+                    deliver_timeout_stop(&self.0, token, stop);
                     s = self.0.state.lock().unwrap();
                     continue;
                 }
