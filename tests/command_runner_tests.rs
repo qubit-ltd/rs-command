@@ -353,13 +353,25 @@ mod unix {
         let observed = receiver.recv_timeout(before_release_timeout);
         let observed_before_release = observed.is_ok();
         let cleanup = escaped.terminate_if_recorded();
-        if fixture == "ready-timeout" || fixture == "no-advance" {
-            clock
-                .advance(Duration::from_millis(100))
-                .expect("post-release poll tick should advance manual time");
-        }
         let after_release = if observed_before_release {
             None
+        } else if fixture == "ready-timeout" || fixture == "no-advance" {
+            // EOF can arrive after a polling tick. Keep driving the manual
+            // clock while leaving the command's 30-second deadline pending.
+            let poll_tick = Duration::from_millis(100);
+            let mut result = None;
+            for _ in 0..RESPONSE_TIMEOUT.as_millis() / poll_tick.as_millis() {
+                clock.advance(poll_tick).expect("post-release poll tick should advance");
+                match receiver.recv_timeout(poll_tick) {
+                    Ok(observed) => {
+                        result = Some(observed);
+                        break;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            result
         } else {
             receiver.recv_timeout(RESPONSE_TIMEOUT).ok()
         };
@@ -1050,7 +1062,7 @@ mod unix {
             let abort_path = super::support::managed_test_process::command_abort_path();
             let abort_ack_path = super::support::managed_test_process::command_abort_ack_path();
             let script = format!(
-                "{}printf started; : > '{}'; while :; do sleep 1; done",
+                "{}printf started; : > '{}'; exec sleep 60",
                 super::support::managed_test_process::shell_start_guard(),
                 started_path.display(),
             );

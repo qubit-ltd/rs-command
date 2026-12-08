@@ -2958,13 +2958,14 @@ mod tests {
         }
         worker_guard.release_gate();
         operation.wait_settlement().unwrap();
+        // Settlement can become visible before the worker drops its reservation.
+        worker_guard.join_one();
         let snapshot = qubit_operation::OperationControl::snapshot(&*adapter_state);
         assert!(snapshot.input_released);
         assert!(snapshot.settlement.is_some());
         assert!(reservation_released.load(Ordering::SeqCst));
         assert!(capacity_released.load(Ordering::SeqCst));
         assert_eq!(cleanup_count.load(Ordering::SeqCst), 1);
-        worker_guard.join_one();
     }
 
     #[cfg(unix)]

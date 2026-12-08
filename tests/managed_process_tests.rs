@@ -99,6 +99,7 @@ fn test_managed_stop_after_child_start_waits_for_tree_settlement() {
     use qubit_command::Command;
     use qubit_command::CommandExecutionConfig;
     use qubit_command::CommandExecutor;
+    use qubit_command::CommandRunOptions;
     use qubit_command::CommandRunner;
     use qubit_operation::ManagerOptions;
     use qubit_operation::OperationManager;
@@ -108,6 +109,7 @@ fn test_managed_stop_after_child_start_waits_for_tree_settlement() {
     use qubit_operation::StopRequestStatus;
 
     let directory = tempfile::tempdir().unwrap();
+    let stdout_path = directory.path().join("stdout.log");
     let ready = directory.path().join("child-ready");
     let script = format!("printf partial; sleep 30 & echo ready > '{}' ; wait", ready.display());
     let manager = OperationManager::new(ManagerOptions::default()).unwrap();
@@ -116,7 +118,7 @@ fn test_managed_stop_after_child_start_waits_for_tree_settlement() {
         .submit(
             CommandRunner::without_timeout(),
             Command::new("sh").arg("-c").arg(&script),
-            Default::default(),
+            CommandRunOptions::new().tee_stdout_to_file(&stdout_path),
         )
         .unwrap();
 
@@ -125,6 +127,7 @@ fn test_managed_stop_after_child_start_waits_for_tree_settlement() {
         assert!(std::time::Instant::now() < deadline, "child process should start");
         std::thread::sleep(Duration::from_millis(5));
     }
+    wait_for_partial_stdout(&stdout_path, deadline);
     assert_eq!(
         operation.request_stop(StopReason::UserCancelled),
         StopRequestStatus::Accepted
@@ -164,6 +167,7 @@ fn test_external_cancel_after_child_exit_waits_for_helpers_and_retains_diagnosti
     use qubit_operation::StopReason;
 
     let directory = tempfile::tempdir().unwrap();
+    let stdout_path = directory.path().join("stdout.log");
     let ready_path = directory.path().join("helper-ready");
     let helper_pid_path = directory.path().join("helper.pid");
     let parent_pid_path = directory.path().join("parent.pid");
@@ -180,7 +184,9 @@ fn test_external_cancel_after_child_exit_waits_for_helpers_and_retains_diagnosti
         .submit(
             CommandRunner::without_timeout(),
             Command::new("sh").arg("-c").arg(&script),
-            CommandRunOptions::new().cancellation(cancellation.clone()),
+            CommandRunOptions::new()
+                .cancellation(cancellation.clone())
+                .tee_stdout_to_file(&stdout_path),
         )
         .unwrap();
 
@@ -212,6 +218,7 @@ fn test_external_cancel_after_child_exit_waits_for_helpers_and_retains_diagnosti
         "background helper should still hold inherited output open"
     );
 
+    wait_for_partial_stdout(&stdout_path, deadline);
     cancellation.cancel();
     match operation.wait_outcome().unwrap() {
         OperationOutcome::Stopped(report) => assert_eq!(report.reason, StopReason::UserCancelled),
@@ -228,4 +235,16 @@ fn test_external_cancel_after_child_exit_waits_for_helpers_and_retains_diagnosti
         settlement.external_settlement.as_ref().unwrap().status,
         SettlementStatus::Released
     );
+}
+
+#[cfg(unix)]
+fn wait_for_partial_stdout(path: &std::path::Path, deadline: std::time::Instant) {
+    // The collector retains each chunk before writing it to the tee file.
+    while !std::fs::read(path).is_ok_and(|bytes| bytes == b"partial") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "partial stdout should be captured"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }

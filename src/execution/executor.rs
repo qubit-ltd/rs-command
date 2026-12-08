@@ -1107,9 +1107,12 @@ mod executor_decision_tests {
 
     #[test]
     fn test_busy_wait_observes_scope_stop() {
+        use std::time::Duration;
         use std::time::Instant;
 
         use qubit_operation::StopReason;
+
+        use crate::execution::scheduler::WaitOutcome;
 
         let scheduler = BoundedScheduler::new(CommandExecutionConfig {
             max_waiters: 1,
@@ -1120,12 +1123,7 @@ mod executor_decision_tests {
         let waiting_scheduler = scheduler.clone();
         let waiting_context = context.clone();
         let waiter = std::thread::spawn(move || {
-            retry_wait(
-                &CommandSubmitFailureReason::Admission(qubit_operation::AdmissionError::Busy),
-                &waiting_scheduler,
-                0,
-                Some(waiting_context),
-            )
+            waiting_scheduler.wait_for_retry_tick_blocking_outcome(Some(waiting_context), Duration::from_secs(5))
         });
         let setup_deadline = Instant::now() + std::time::Duration::from_secs(2);
         while scheduler.snapshot().waiters == 0 && Instant::now() < setup_deadline {
@@ -1134,24 +1132,27 @@ mod executor_decision_tests {
         assert_eq!(scheduler.snapshot().waiters, 1);
         assert!(context.request_stop(StopReason::UserCancelled));
 
-        assert!(!waiter.join().unwrap().unwrap());
+        assert_eq!(waiter.join().unwrap().unwrap(), WaitOutcome::Stopped);
         assert_eq!(scheduler.snapshot().waiters, 0);
     }
 
     #[test]
     fn test_busy_wait_returns_when_scheduler_closes() {
+        use std::time::Duration;
         use std::time::Instant;
 
         use crate::execution::contracts::Scheduler;
+        use crate::execution::scheduler::WaitOutcome;
 
         let scheduler = BoundedScheduler::new(CommandExecutionConfig {
             max_waiters: 1,
             ..Default::default()
         })
         .unwrap();
-        let busy = CommandSubmitFailureReason::Admission(qubit_operation::AdmissionError::Busy);
         let waiting_scheduler = scheduler.clone();
-        let waiter = std::thread::spawn(move || retry_wait(&busy, &waiting_scheduler, 0, None));
+        let waiter = std::thread::spawn(move || {
+            waiting_scheduler.wait_for_retry_tick_blocking_outcome(None, Duration::from_secs(5))
+        });
         let setup_deadline = Instant::now() + std::time::Duration::from_secs(2);
         while scheduler.snapshot().waiters == 0 && Instant::now() < setup_deadline {
             std::thread::yield_now();
@@ -1159,7 +1160,7 @@ mod executor_decision_tests {
         assert_eq!(scheduler.snapshot().waiters, 1);
         scheduler.close_admission();
 
-        assert!(!waiter.join().unwrap().unwrap());
+        assert_eq!(waiter.join().unwrap().unwrap(), WaitOutcome::Closed);
         assert_eq!(scheduler.snapshot().waiters, 0);
     }
 
@@ -3310,8 +3311,9 @@ mod command_executor_api_tests {
         let capacity_executor = executor.clone();
         let capacity_runner = runner.clone();
         let occupy_capacity = move || {
+            // The prior worker may still hold its reservation after settlement.
             let operation = capacity_executor
-                .submit(
+                .submit_wait_blocking(
                     capacity_runner.clone(),
                     Command::new("sh").arg("-c").arg("sleep 0.3"),
                     Default::default(),

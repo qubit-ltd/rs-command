@@ -2078,7 +2078,7 @@ mod tests {
     }
 
     fn joined_stderr_reader() -> OutputReader {
-        OutputReader::new(
+        finished_reader(OutputReader::new(
             thread::spawn(|| {
                 Ok(CapturedOutput {
                     bytes: b"joined stderr".to_vec(),
@@ -2087,11 +2087,11 @@ mod tests {
                 })
             }),
             IoCancellation::failing("stderr cancellation failed"),
-        )
+        ))
     }
 
     fn joined_budget_reader(budget: Arc<TotalOutputBudget>) -> OutputReader {
-        OutputReader::new_with_budget(
+        finished_reader(OutputReader::new_with_budget(
             thread::spawn(|| {
                 Ok(CapturedOutput {
                     bytes: b"worker bytes must not replace budget ownership".to_vec(),
@@ -2102,7 +2102,16 @@ mod tests {
             IoCancellation::failing("stdout cancellation failed"),
             budget,
             crate::OutputStream::Stdout,
-        )
+        ))
+    }
+
+    fn finished_reader(reader: OutputReader) -> OutputReader {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !reader.is_finished() {
+            assert!(Instant::now() < deadline, "fixture reader should finish");
+            thread::yield_now();
+        }
+        reader
     }
 
     fn assert_detached_budget_snapshot(
