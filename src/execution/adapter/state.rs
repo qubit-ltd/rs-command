@@ -351,13 +351,12 @@ impl PreparedExternalOperation<CommandOutput, CommandError> for AdapterState {
                 };
                 drop(job);
                 drop(discarded);
-                let failure = make_failure("domain scheduler rejected activation");
+                let failure = make_failure(&enqueue_failure_summary(reason));
                 let _ = self
                     .control
                     .publish_outcome(OperationOutcome::ExecutionFailed(failure.clone()));
                 let _ = self.control.release();
                 let _ = self.control.settlement(Arc::new(released_report(operation_id)));
-                let _ = reason;
                 Err(failure)
             }
         }
@@ -394,6 +393,26 @@ impl PreparedExternalOperation<CommandOutput, CommandError> for AdapterState {
     fn poll_take_outcome(&self, cx: &mut Context<'_>) -> Poll<OperationOutcome<CommandOutput, CommandError>> {
         self.control.take(cx)
     }
+}
+/// Returns the stable diagnostic for a scheduler activation rejection.
+fn enqueue_failure_summary(reason: crate::execution::contracts::CapacityFailure) -> String {
+    match reason {
+        crate::execution::contracts::CapacityFailure::Closed => "domain scheduler is closed",
+        crate::execution::contracts::CapacityFailure::DeadlineExpired => {
+            "activation deadline expired"
+        }
+        crate::execution::contracts::CapacityFailure::ActiveFull => {
+            "domain scheduler has no active capacity"
+        }
+        crate::execution::contracts::CapacityFailure::QueueFull => "domain scheduler queue is full",
+        crate::execution::contracts::CapacityFailure::InputBytesExceeded => {
+            "activation input exceeds scheduler capacity"
+        }
+        crate::execution::contracts::CapacityFailure::ForeignReservation => {
+            "activation reservation belongs to another scheduler"
+        }
+    }
+    .to_owned()
 }
 /// Stores the released report value used by this execution component.
 ///
@@ -468,6 +487,7 @@ impl qubit_operation::OperationControl for AdapterState {
 #[cfg(test)]
 mod activation_failure_tests {
     use std::sync::Arc;
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
@@ -494,11 +514,15 @@ mod activation_failure_tests {
     use crate::CommandOutput;
     use crate::CommandRunner;
     use crate::execution::adapter::command_control::CommandControl;
+    use crate::execution::contracts::CapacityFailure;
+    use crate::execution::contracts::EnqueueFailure;
     use crate::execution::contracts::ExecutionSnapshot;
     use crate::execution::contracts::IoPathSnapshot;
     use crate::execution::contracts::RecoveryOwner;
     use crate::execution::contracts::Request;
     use crate::execution::contracts::RequestOptions;
+    use crate::execution::contracts::Reservation;
+    use crate::execution::contracts::ScheduledJob;
     use crate::execution::contracts::Scheduler;
 
     struct InlineScheduler;
@@ -672,7 +696,10 @@ mod activation_failure_tests {
         }
     }
 
-    fn make_state(scheduler: Arc<BoundedScheduler>, permit: crate::execution::Reservation) -> Arc<AdapterState> {
+    fn make_state<S: Scheduler + 'static>(
+        scheduler: Arc<S>,
+        permit: crate::execution::Reservation,
+    ) -> Arc<AdapterState> {
         let backend = Arc::new(ProcessBackend::new());
         let recovery = super::super::cleanup::start_recovery_worker(1).unwrap();
         Arc::new(AdapterState::new(
@@ -684,6 +711,37 @@ mod activation_failure_tests {
             recovery,
             None,
         ))
+    }
+
+    struct ControlledDeadlineScheduler {
+        inner: Arc<BoundedScheduler>,
+        expired: AtomicBool,
+    }
+
+    impl Scheduler for ControlledDeadlineScheduler {
+        fn try_reserve(&self, input_bytes: usize) -> Result<Reservation, CapacityFailure> {
+            self.inner.try_reserve(input_bytes)
+        }
+
+        fn enqueue(&self, job: ScheduledJob, permit: Reservation) -> Result<(), EnqueueFailure> {
+            if self.expired.load(Ordering::SeqCst) {
+                Err(EnqueueFailure {
+                    reason: CapacityFailure::DeadlineExpired,
+                    job,
+                    permit,
+                })
+            } else {
+                self.inner.enqueue(job, permit)
+            }
+        }
+
+        fn wait_next(&self) -> Option<(ScheduledJob, Reservation)> {
+            self.inner.wait_next()
+        }
+
+        fn close_admission(&self) {
+            self.inner.close_admission();
+        }
     }
 
     fn drive_activation(state: Arc<AdapterState>) {
@@ -910,20 +968,82 @@ mod activation_failure_tests {
         scheduler.close_admission();
 
         let first_manager = OperationManager::new(Default::default()).unwrap();
+        let activation_result = Arc::new(Mutex::new(None));
+        let activation_result_for_operation = Arc::clone(&activation_result);
+        let operation_state = Arc::clone(&prepared);
         let mut handle = first_manager
-            .try_submit_external(OperationOptions::default(), Arc::clone(&prepared))
+            .try_submit(OperationOptions::default(), move |scope| {
+                operation_state.bind(scope.id()).unwrap();
+                *activation_result_for_operation.lock().unwrap() =
+                    Some(Arc::clone(&operation_state).activate(scope));
+                Ok::<_, ()>(())
+            })
             .unwrap();
-        let outcome = handle.wait_outcome().unwrap();
-        assert!(matches!(outcome, OperationOutcome::ExecutionFailed(_)));
+        assert!(matches!(
+            handle.wait_outcome().unwrap(),
+            OperationOutcome::Succeeded(())
+        ));
         let report = handle.wait_settlement().unwrap();
         assert_eq!(report.status, qubit_operation::SettlementStatus::Released);
         assert_eq!(report.recovery_count, 0);
+        let failure = activation_result.lock().unwrap().take().unwrap().unwrap_err();
+        assert_eq!(failure.operation_id, handle.id());
+        assert_eq!(failure.summary.as_str(), "domain scheduler is closed");
+        let snapshot = OperationControl::snapshot(&*prepared);
+        let outcome = snapshot.outcome.expect("rejected activation publishes failure");
+        assert_eq!(outcome.kind, qubit_operation::ChildOutcomeKind::ExecutionFailed);
+        assert_eq!(outcome.summary.as_str(), "domain scheduler is closed");
+        assert!(snapshot.input_released);
+        assert!(prepared.restore().is_none());
+        assert_eq!(scheduler.snapshot().active, 0, "rejection returns scheduler capacity");
 
         let second_manager = OperationManager::new(Default::default()).unwrap();
         match second_manager.try_submit_external(OperationOptions::default(), Arc::clone(&prepared)) {
             Err(error) => assert_eq!(error.reason(), qubit_operation::AdmissionError::AlreadyBound),
             Ok(_) => panic!("a prepared adapter must not bind through another manager"),
         }
+    }
+
+    #[test]
+    fn test_deadline_expiration_activation_failure_reports_cause_and_releases_capacity() {
+        let inner = scheduler();
+        let controlled = Arc::new(ControlledDeadlineScheduler {
+            inner: Arc::clone(&inner),
+            expired: AtomicBool::new(false),
+        });
+        let permit = controlled.try_reserve(0).unwrap();
+        let prepared = make_state(controlled.clone(), permit);
+        controlled.expired.store(true, Ordering::SeqCst);
+
+        let activation_result = Arc::new(Mutex::new(None));
+        let activation_result_for_operation = Arc::clone(&activation_result);
+        let operation_state = Arc::clone(&prepared);
+        let manager = OperationManager::new(Default::default()).unwrap();
+        let mut handle = manager
+            .try_submit(OperationOptions::default(), move |scope| {
+                operation_state.bind(scope.id()).unwrap();
+                *activation_result_for_operation.lock().unwrap() =
+                    Some(Arc::clone(&operation_state).activate(scope));
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+
+        assert!(matches!(
+            handle.wait_outcome().unwrap(),
+            OperationOutcome::Succeeded(())
+        ));
+        let report = handle.wait_settlement().unwrap();
+        assert_eq!(report.status, qubit_operation::SettlementStatus::Released);
+        let failure = activation_result.lock().unwrap().take().unwrap().unwrap_err();
+        assert_eq!(failure.operation_id, handle.id());
+        assert_eq!(failure.summary.as_str(), "activation deadline expired");
+        let snapshot = OperationControl::snapshot(&*prepared);
+        let outcome = snapshot.outcome.expect("expired activation publishes failure");
+        assert_eq!(outcome.kind, qubit_operation::ChildOutcomeKind::ExecutionFailed);
+        assert_eq!(outcome.summary.as_str(), "activation deadline expired");
+        assert!(snapshot.input_released);
+        assert!(prepared.restore().is_none());
+        assert_eq!(inner.snapshot().active, 0, "expiration returns scheduler capacity");
     }
 
     #[test]
