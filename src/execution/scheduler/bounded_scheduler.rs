@@ -414,7 +414,9 @@ impl BoundedScheduler {
             let mut s = self.0.state.lock().unwrap();
             if let Some((token, stop)) = request_expired_stop(&mut s) {
                 drop(s);
-                deliver_timeout_stop(&self.0, token, stop);
+                if let Err(payload) = deliver_timeout_stop(&self.0, token, stop) {
+                    std::panic::resume_unwind(payload);
+                }
                 continue;
             }
             let pos = next_job_position(&s, &self.0.config);
@@ -426,7 +428,9 @@ impl BoundedScheduler {
                 let stop = Arc::clone(&q.job.stop);
                 s.workers.jobs.insert(pos?, q);
                 drop(s);
-                deliver_timeout_stop(&self.0, token, stop);
+                if let Err(payload) = deliver_timeout_stop(&self.0, token, stop) {
+                    std::panic::resume_unwind(payload);
+                }
                 continue;
             }
             promote(&mut s, &mut q);
@@ -436,6 +440,83 @@ impl BoundedScheduler {
             return Some((q.job, q.permit));
         }
     }
+
+    /// Waits for work using the domain worker's timeout callback recovery policy.
+    ///
+    /// The callback's panic hook still observes a panic, and its failed job is
+    /// removed before this method continues. Direct scheduler callers use
+    /// `Scheduler::wait_next`, which resumes the original panic instead.
+    pub(in crate::execution) fn wait_next_for_worker(&self) -> Option<(ScheduledJob, Reservation)> {
+        self.wait_next_inner(true)
+    }
+
+    /// Performs the wait next step in the managed command execution lifecycle.
+    fn wait_next_inner(
+        &self,
+        recover_timeout_callback_panics: bool,
+    ) -> Option<(ScheduledJob, Reservation)> {
+        let mut s = self.0.state.lock().unwrap();
+        loop {
+            if let Some((token, stop)) = request_expired_stop(&mut s) {
+                drop(s);
+                if let Err(payload) = deliver_timeout_stop(&self.0, token, stop) {
+                    if !recover_timeout_callback_panics {
+                        std::panic::resume_unwind(payload);
+                    }
+                    // The panic hook has already reported this callback panic.
+                    drop(payload);
+                }
+                s = self.0.state.lock().unwrap();
+                continue;
+            }
+            if let Some(pos) = next_job_position(&s, &self.0.config) {
+                let mut q = s.workers.jobs.remove(pos)?;
+                if is_expired(&s, &q) && !q.timeout_requested {
+                    q.timeout_requested = true;
+                    q.timeout_pending = true;
+                    let token = q.permit.token;
+                    let stop = Arc::clone(&q.job.stop);
+                    s.workers.jobs.insert(pos, q);
+                    drop(s);
+                    if let Err(payload) = deliver_timeout_stop(&self.0, token, stop) {
+                        if !recover_timeout_callback_panics {
+                            std::panic::resume_unwind(payload);
+                        }
+                        // The panic hook has already reported this callback panic.
+                        drop(payload);
+                    }
+                    s = self.0.state.lock().unwrap();
+                    continue;
+                }
+                promote(&mut s, &mut q);
+                let wakes = s.waiters.wake_all();
+                drop(s);
+                notify_waiters(&self.0.changed, wakes);
+                return Some((q.job, q.permit));
+            }
+            if s.closed && s.records.is_empty() {
+                return None;
+            }
+            let has_deadline = s.workers.jobs.iter().any(|q| {
+                s.records.get(&q.permit.token).is_some_and(|r| {
+                    r.deadline
+                        .as_ref()
+                        .is_some_and(|context| context.deadline().is_some())
+                })
+            });
+            if has_deadline {
+                let (ns, _) = self
+                    .0
+                    .changed
+                    .wait_timeout(s, CLOCK_RECHECK_INTERVAL)
+                    .unwrap();
+                s = ns
+            } else {
+                s = self.0.changed.wait(s).unwrap()
+            }
+        }
+    }
+
     /// Stores the release owner value used by this execution component.
     ///
     /// # Parameters
@@ -565,10 +646,19 @@ fn request_expired_stop(s: &mut State) -> Option<(u64, Arc<dyn crate::execution:
 /// * `shared`: Scheduler state shared with worker threads.
 /// * `token`: Token identifying the queued operation.
 /// * `stop`: Callback that requests timeout cancellation.
-fn deliver_timeout_stop(shared: &Arc<Shared>, token: u64, stop: Arc<dyn crate::execution::StopPort>) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop.request_stop(StopReason::Timeout)));
+fn deliver_timeout_stop(
+    shared: &Arc<Shared>,
+    token: u64,
+    stop: Arc<dyn crate::execution::StopPort>,
+) -> Result<(), Box<dyn std::any::Any + Send>> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stop.request_stop(StopReason::Timeout)
+    }));
     match result {
-        Ok(()) => timeout_stop_delivered(shared, token),
+        Ok(()) => {
+            timeout_stop_delivered(shared, token);
+            Ok(())
+        }
         Err(payload) => {
             let mut s = shared.state.lock().unwrap();
             let failed = s
@@ -580,7 +670,7 @@ fn deliver_timeout_stop(shared: &Arc<Shared>, token: u64, stop: Arc<dyn crate::e
             drop(s);
             drop(failed);
             shared.changed.notify_all();
-            std::panic::resume_unwind(payload);
+            Err(payload)
         }
     }
 }
@@ -761,48 +851,7 @@ impl Scheduler for BoundedScheduler {
     }
     /// Performs the wait next step in the managed command execution lifecycle.
     fn wait_next(&self) -> Option<(ScheduledJob, Reservation)> {
-        let mut s = self.0.state.lock().unwrap();
-        loop {
-            if let Some((token, stop)) = request_expired_stop(&mut s) {
-                drop(s);
-                deliver_timeout_stop(&self.0, token, stop);
-                s = self.0.state.lock().unwrap();
-                continue;
-            }
-            if let Some(pos) = next_job_position(&s, &self.0.config) {
-                let mut q = s.workers.jobs.remove(pos)?;
-                if is_expired(&s, &q) && !q.timeout_requested {
-                    q.timeout_requested = true;
-                    q.timeout_pending = true;
-                    let token = q.permit.token;
-                    let stop = Arc::clone(&q.job.stop);
-                    s.workers.jobs.insert(pos, q);
-                    drop(s);
-                    deliver_timeout_stop(&self.0, token, stop);
-                    s = self.0.state.lock().unwrap();
-                    continue;
-                }
-                promote(&mut s, &mut q);
-                let wakes = s.waiters.wake_all();
-                drop(s);
-                notify_waiters(&self.0.changed, wakes);
-                return Some((q.job, q.permit));
-            }
-            if s.closed && s.records.is_empty() {
-                return None;
-            }
-            let has_deadline = s.workers.jobs.iter().any(|q| {
-                s.records
-                    .get(&q.permit.token)
-                    .is_some_and(|r| r.deadline.as_ref().is_some_and(|context| context.deadline().is_some()))
-            });
-            if has_deadline {
-                let (ns, _) = self.0.changed.wait_timeout(s, CLOCK_RECHECK_INTERVAL).unwrap();
-                s = ns
-            } else {
-                s = self.0.changed.wait(s).unwrap()
-            }
-        }
+        self.wait_next_inner(false)
     }
     /// Performs the close admission step in the managed command execution
     /// lifecycle.
