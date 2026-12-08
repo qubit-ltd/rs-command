@@ -23,6 +23,11 @@ use crate::CommandRunner;
 /// Scoped variants use the operation scope's group and context. Resource
 /// variants transfer owned files after successful admission. Returned operation
 /// outcomes and resource settlement are separate observations.
+///
+/// Async resource submission and capacity-wait methods yield while waiting,
+/// but an admission attempt may synchronously call `File::metadata` to
+/// estimate the sizes of owned files. That metadata work runs on the polling
+/// thread.
 pub trait CommandExecutorApi {
     /// Attempts to submit a command without waiting for executor capacity. Use
     /// the waiting submission methods when the caller intends to wait for
