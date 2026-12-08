@@ -2591,9 +2591,7 @@ mod worker_start_tests {
             domain: ClockDomainId::new_unique(),
             ticks: AtomicU64::new(0),
         });
-        let expired = scheduler
-            .try_reserve_until(1, Some(clock.context(10)))
-            .unwrap();
+        let expired = scheduler.try_reserve_until(1, Some(clock.context(10))).unwrap();
         let subsequent = scheduler.try_reserve(1).unwrap();
         let failed_runs = Arc::new(AtomicUsize::new(0));
         let failed_runs_job = Arc::clone(&failed_runs);
@@ -2632,29 +2630,18 @@ mod worker_start_tests {
             hook_delegate(info);
         }));
 
-        let workers = spawn_domain_workers_with(&scheduler, 1, |_, worker| {
-            thread::Builder::new().spawn(worker)
-        })
-        .unwrap();
+        let workers =
+            spawn_domain_workers_with(&scheduler, 1, |_, worker| thread::Builder::new().spawn(worker)).unwrap();
         let panic_observed = panic_rx.recv_timeout(Duration::from_secs(1)).is_ok();
         let subsequent_completed = completed_rx.recv_timeout(Duration::from_secs(1)).is_ok();
         scheduler.close_admission();
         let worker_joined = workers.into_iter().all(|worker| worker.join().is_ok());
         std::panic::set_hook(Box::new(move |info| previous_hook(info)));
 
-        assert!(
-            panic_observed,
-            "the worker timeout panic must remain visible"
-        );
+        assert!(panic_observed, "the worker timeout panic must remain visible");
         assert_eq!(failed_runs.load(Ordering::SeqCst), 0);
-        assert!(
-            subsequent_completed,
-            "the same worker must dispatch later work"
-        );
-        assert!(
-            worker_joined,
-            "the worker must finish after scheduler shutdown"
-        );
+        assert!(subsequent_completed, "the same worker must dispatch later work");
+        assert!(worker_joined, "the worker must finish after scheduler shutdown");
         assert_eq!(scheduler.snapshot().active, 0);
         assert_eq!(scheduler.snapshot().queued, 0);
         assert_eq!(scheduler.snapshot().input_bytes, 0);
