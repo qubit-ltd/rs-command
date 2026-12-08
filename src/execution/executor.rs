@@ -1968,7 +1968,7 @@ fn spawn_domain_workers_with(
     for index in 0..count {
         let worker_scheduler = scheduler.clone();
         let worker: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
-            while let Some((job, permit)) = worker_scheduler.wait_next() {
+            while let Some((job, permit)) = worker_scheduler.wait_next_for_worker() {
                 (job.run)(permit);
             }
         });
@@ -2480,13 +2480,75 @@ mod retry_wait_tests {
 #[cfg(test)]
 mod worker_start_tests {
     use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
+    use std::task::Waker;
     use std::thread;
+    use std::time::Duration;
+
+    use qubit_operation::ClockDomainId;
+    use qubit_operation::ClockSource;
+    use qubit_operation::ContextOptions;
+    use qubit_operation::Deadline;
+    use qubit_operation::MonotonicTime;
+    use qubit_operation::StopReason;
+    use qubit_operation::TimerRegistration;
 
     use super::spawn_domain_workers_with;
     use crate::CommandExecutionConfig;
+    use crate::execution::contracts::ScheduledJob;
+    use crate::execution::contracts::Scheduler;
+    use crate::execution::contracts::StopPort;
     use crate::execution::scheduler::BoundedScheduler;
+
+    struct NoopRegistration;
+
+    impl TimerRegistration for NoopRegistration {
+        fn cancel(self: Box<Self>) {}
+    }
+
+    struct ManualClock {
+        domain: ClockDomainId,
+        ticks: AtomicU64,
+    }
+
+    impl ManualClock {
+        fn context(self: &Arc<Self>, deadline: u64) -> qubit_operation::OperationContext {
+            let source: Arc<dyn ClockSource> = self.clone();
+            qubit_operation::OperationContext::new(ContextOptions {
+                clock: Some(source),
+                deadline: Some(Deadline::at(MonotonicTime::new(self.domain, deadline))),
+                budget: None,
+            })
+            .unwrap()
+        }
+    }
+
+    impl ClockSource for ManualClock {
+        fn now(&self) -> MonotonicTime {
+            MonotonicTime::new(self.domain, self.ticks.load(Ordering::SeqCst))
+        }
+
+        fn register_deadline(&self, _: MonotonicTime, _: Waker) -> Box<dyn TimerRegistration> {
+            Box::new(NoopRegistration)
+        }
+    }
+
+    struct PanickingStop;
+
+    impl StopPort for PanickingStop {
+        fn request_stop(&self, _: StopReason) {
+            panic!("worker timeout callback panic");
+        }
+    }
+
+    struct NoopStop;
+
+    impl StopPort for NoopStop {
+        fn request_stop(&self, _: StopReason) {}
+    }
 
     #[test]
     fn test_partial_worker_spawn_failure_closes_and_joins_started_workers() {
@@ -2514,6 +2576,91 @@ mod worker_start_tests {
         assert_eq!(scheduler.snapshot().active, 0);
         assert_eq!(scheduler.snapshot().queued, 0);
     }
+
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn test_worker_recovers_from_timeout_callback_panic_and_shuts_down() {
+        let _hook_lock = PANIC_HOOK_LOCK.lock().unwrap();
+        let scheduler = BoundedScheduler::new(CommandExecutionConfig {
+            max_active: 1,
+            max_queued: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let clock = Arc::new(ManualClock {
+            domain: ClockDomainId::new_unique(),
+            ticks: AtomicU64::new(0),
+        });
+        let expired = scheduler
+            .try_reserve_until(1, Some(clock.context(10)))
+            .unwrap();
+        let subsequent = scheduler.try_reserve(1).unwrap();
+        let failed_runs = Arc::new(AtomicUsize::new(0));
+        let failed_runs_job = Arc::clone(&failed_runs);
+        scheduler
+            .enqueue(
+                ScheduledJob {
+                    run: Box::new(move |_| {
+                        failed_runs_job.fetch_add(1, Ordering::SeqCst);
+                    }),
+                    stop: Arc::new(PanickingStop),
+                },
+                expired,
+            )
+            .unwrap();
+
+        let (completed_tx, completed_rx) = std::sync::mpsc::channel();
+        scheduler
+            .enqueue(
+                ScheduledJob {
+                    run: Box::new(move |_| completed_tx.send(()).unwrap()),
+                    stop: Arc::new(NoopStop),
+                },
+                subsequent,
+            )
+            .unwrap();
+        clock.ticks.store(10, Ordering::SeqCst);
+
+        let (panic_tx, panic_rx) = std::sync::mpsc::channel();
+        let previous_hook: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> =
+            Arc::from(std::panic::take_hook());
+        let hook_delegate = Arc::clone(&previous_hook);
+        std::panic::set_hook(Box::new(move |info| {
+            if info.payload().downcast_ref::<&str>() == Some(&"worker timeout callback panic") {
+                let _ = panic_tx.send(());
+            }
+            hook_delegate(info);
+        }));
+
+        let workers = spawn_domain_workers_with(&scheduler, 1, |_, worker| {
+            thread::Builder::new().spawn(worker)
+        })
+        .unwrap();
+        let panic_observed = panic_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+        let subsequent_completed = completed_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+        scheduler.close_admission();
+        let worker_joined = workers.into_iter().all(|worker| worker.join().is_ok());
+        std::panic::set_hook(Box::new(move |info| previous_hook(info)));
+
+        assert!(
+            panic_observed,
+            "the worker timeout panic must remain visible"
+        );
+        assert_eq!(failed_runs.load(Ordering::SeqCst), 0);
+        assert!(
+            subsequent_completed,
+            "the same worker must dispatch later work"
+        );
+        assert!(
+            worker_joined,
+            "the worker must finish after scheduler shutdown"
+        );
+        assert_eq!(scheduler.snapshot().active, 0);
+        assert_eq!(scheduler.snapshot().queued, 0);
+        assert_eq!(scheduler.snapshot().input_bytes, 0);
+    }
+
+    static PANIC_HOOK_LOCK: Mutex<()> = Mutex::new(());
 }
 
 #[cfg(test)]
