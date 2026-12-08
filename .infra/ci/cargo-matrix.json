@@ -2,10 +2,10 @@
   "version": 1,
   "checks": [
     {
-      "name": "default",
+      "name": "async",
       "commands": ["check", "test", "doc"],
-      "defaultFeatures": true,
-      "features": []
+      "defaultFeatures": false,
+      "features": ["async"]
     },
     {
       "name": "no-default-features",
