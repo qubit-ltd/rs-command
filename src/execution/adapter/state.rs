@@ -486,7 +486,6 @@ impl qubit_operation::OperationControl for AdapterState {
 #[cfg(test)]
 mod activation_failure_tests {
     use std::sync::Arc;
-    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
@@ -967,31 +966,27 @@ mod activation_failure_tests {
         scheduler.close_admission();
 
         let first_manager = OperationManager::new(Default::default()).unwrap();
-        let activation_result = Arc::new(Mutex::new(None));
-        let activation_result_for_operation = Arc::clone(&activation_result);
-        let operation_state = Arc::clone(&prepared);
         let mut handle = first_manager
-            .try_submit(OperationOptions::default(), move |scope| {
-                operation_state.bind(scope.id()).unwrap();
-                *activation_result_for_operation.lock().unwrap() = Some(Arc::clone(&operation_state).activate(scope));
-                Ok::<_, ()>(())
-            })
+            .try_submit_external(OperationOptions::default(), Arc::clone(&prepared))
             .unwrap();
-        assert!(matches!(
-            handle.wait_outcome().unwrap(),
-            OperationOutcome::Succeeded(())
-        ));
-        let report = handle.wait_settlement().unwrap();
-        assert_eq!(report.status, qubit_operation::SettlementStatus::Released);
-        assert_eq!(report.recovery_count, 0);
-        let failure = activation_result.lock().unwrap().take().unwrap().unwrap_err();
+        let outcome = handle.wait_outcome().unwrap();
+        let OperationOutcome::ExecutionFailed(failure) = outcome else {
+            panic!("closed scheduler activation must fail the external operation: {outcome:?}");
+        };
         assert_eq!(failure.operation_id, handle.id());
         assert_eq!(failure.summary.as_str(), "domain scheduler is closed");
+        let report = handle.wait_settlement().unwrap();
+        assert_eq!(report.operation_id, handle.id());
+        assert_eq!(report.status, qubit_operation::SettlementStatus::Released);
+        assert_eq!(report.recovery_count, 0);
         let snapshot = OperationControl::snapshot(&*prepared);
         let outcome = snapshot.outcome.expect("rejected activation publishes failure");
         assert_eq!(outcome.kind, qubit_operation::ChildOutcomeKind::ExecutionFailed);
         assert_eq!(outcome.summary.as_str(), "domain scheduler is closed");
         assert!(snapshot.input_released);
+        let adapter_settlement = snapshot.settlement.expect("adapter publishes its own settlement");
+        assert_eq!(adapter_settlement.operation_id, handle.id());
+        assert_eq!(adapter_settlement.status, qubit_operation::SettlementStatus::Released);
         assert!(prepared.restore().is_none());
         assert_eq!(scheduler.snapshot().active, 0, "rejection returns scheduler capacity");
 
@@ -1013,32 +1008,28 @@ mod activation_failure_tests {
         let prepared = make_state(controlled.clone(), permit);
         controlled.expired.store(true, Ordering::SeqCst);
 
-        let activation_result = Arc::new(Mutex::new(None));
-        let activation_result_for_operation = Arc::clone(&activation_result);
-        let operation_state = Arc::clone(&prepared);
         let manager = OperationManager::new(Default::default()).unwrap();
         let mut handle = manager
-            .try_submit(OperationOptions::default(), move |scope| {
-                operation_state.bind(scope.id()).unwrap();
-                *activation_result_for_operation.lock().unwrap() = Some(Arc::clone(&operation_state).activate(scope));
-                Ok::<_, ()>(())
-            })
+            .try_submit_external(OperationOptions::default(), Arc::clone(&prepared))
             .unwrap();
 
-        assert!(matches!(
-            handle.wait_outcome().unwrap(),
-            OperationOutcome::Succeeded(())
-        ));
-        let report = handle.wait_settlement().unwrap();
-        assert_eq!(report.status, qubit_operation::SettlementStatus::Released);
-        let failure = activation_result.lock().unwrap().take().unwrap().unwrap_err();
+        let outcome = handle.wait_outcome().unwrap();
+        let OperationOutcome::ExecutionFailed(failure) = outcome else {
+            panic!("expired activation must fail the external operation: {outcome:?}");
+        };
         assert_eq!(failure.operation_id, handle.id());
         assert_eq!(failure.summary.as_str(), "activation deadline expired");
+        let report = handle.wait_settlement().unwrap();
+        assert_eq!(report.operation_id, handle.id());
+        assert_eq!(report.status, qubit_operation::SettlementStatus::Released);
         let snapshot = OperationControl::snapshot(&*prepared);
         let outcome = snapshot.outcome.expect("expired activation publishes failure");
         assert_eq!(outcome.kind, qubit_operation::ChildOutcomeKind::ExecutionFailed);
         assert_eq!(outcome.summary.as_str(), "activation deadline expired");
         assert!(snapshot.input_released);
+        let adapter_settlement = snapshot.settlement.expect("adapter publishes its own settlement");
+        assert_eq!(adapter_settlement.operation_id, handle.id());
+        assert_eq!(adapter_settlement.status, qubit_operation::SettlementStatus::Released);
         assert!(prepared.restore().is_none());
         assert_eq!(inner.snapshot().active, 0, "expiration returns scheduler capacity");
     }
