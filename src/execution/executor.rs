@@ -2479,10 +2479,6 @@ mod retry_wait_tests {
 
 #[cfg(test)]
 mod worker_start_tests {
-    use std::fs;
-    use std::io;
-    use std::process::Command as ProcessCommand;
-    use std::process::Stdio;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU64;
@@ -2491,7 +2487,6 @@ mod worker_start_tests {
     use std::task::Waker;
     use std::thread;
     use std::time::Duration;
-    use std::time::Instant;
 
     use qubit_operation::ClockDomainId;
     use qubit_operation::ClockSource;
@@ -2585,7 +2580,7 @@ mod worker_start_tests {
     #[cfg(panic = "unwind")]
     #[test]
     fn test_worker_recovers_from_timeout_callback_panic_and_shuts_down() {
-        run_bounded_test(
+        crate::tests::bounded_test_process::run_bounded_test(
             "execution::executor::worker_start_tests::test_worker_recovers_from_timeout_callback_panic_and_shuts_down",
             assert_worker_recovers_from_timeout_callback_panic_and_shuts_down,
         );
@@ -2662,128 +2657,14 @@ mod worker_start_tests {
 
     static PANIC_HOOK_LOCK: Mutex<()> = Mutex::new(());
 
-    const CHILD_MARKER: &str = "QUBIT_COMMAND_WORKER_RECOVERY_CHILD";
-    const EVIDENCE_DIR: &str = "QUBIT_COMMAND_WORKER_RECOVERY_EVIDENCE_DIR";
-    const REAP_POLL_INTERVAL: Duration = Duration::from_millis(10);
-    const REAP_GRACE: Duration = Duration::from_secs(1);
-
-    enum ReapState<T> {
-        Reaped(T),
-        Unconfirmed(Option<io::Error>),
-    }
-
-    struct TerminationResult<T> {
-        kill: io::Result<()>,
-        reap: ReapState<T>,
-    }
-
-    fn terminate_and_reap_with<T>(
-        kill: io::Result<()>,
-        mut observe: impl FnMut() -> io::Result<Option<T>>,
-        poll_interval: Duration,
-        grace: Duration,
-    ) -> TerminationResult<T> {
-        let deadline = Instant::now() + grace;
-        loop {
-            match observe() {
-                Ok(Some(status)) => {
-                    return TerminationResult {
-                        kill,
-                        reap: ReapState::Reaped(status),
-                    };
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    return TerminationResult {
-                        kill,
-                        reap: ReapState::Unconfirmed(Some(error)),
-                    };
-                }
-            }
-            if Instant::now() >= deadline {
-                return TerminationResult {
-                    kill,
-                    reap: ReapState::Unconfirmed(None),
-                };
-            }
-            thread::sleep(poll_interval.min(deadline.saturating_duration_since(Instant::now())));
-        }
-    }
-
-    fn termination_error<T>(test_name: &str, pid: u32, result: TerminationResult<T>) -> String {
-        let kill_error = result.kill.err().map(|error| error.to_string());
-        match result.reap {
-            ReapState::Reaped(_) => {
-                format!("selector {test_name:?} pid {pid} termination kill_error={kill_error:?} reap_state=reaped")
-            }
-            ReapState::Unconfirmed(observe_error) => format!(
-                "selector {test_name:?} pid {pid} termination kill_error={kill_error:?} reap_state=unconfirmed observe_error={:?}",
-                observe_error.map(|error| error.to_string())
-            ),
-        }
-    }
-
-    fn supervise_bounded_test(test_name: &str, timeout: Duration) -> Option<String> {
-        let evidence_dir = tempfile::tempdir().expect("completion evidence directory should be created");
-        let mut child = ProcessCommand::new(std::env::current_exe().expect("test executable should be available"))
-            .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
-            .env(CHILD_MARKER, "1")
-            .env(EVIDENCE_DIR, evidence_dir.path())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("worker recovery subprocess should start");
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("child exit should be observable") {
-                break Some(status);
-            }
-            if Instant::now() >= deadline {
-                let pid = child.id();
-                let kill = child.kill();
-                let result = terminate_and_reap_with(kill, || child.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
-                return Some(match result {
-                    TerminationResult {
-                        kill,
-                        reap: ReapState::Reaped(status),
-                    } => format!(
-                        "selector {test_name:?} pid {pid} exceeded {timeout:?} deadline (exit status {status}; kill_error={:?}; reap_state=reaped)",
-                        kill.err().map(|error| error.to_string())
-                    ),
-                    other => termination_error(test_name, pid, other),
-                });
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        let status = status.expect("child status should be observed");
-        if !status.success() {
-            return Some(format!("selector {test_name:?} child exited with {status}"));
-        }
-        let entries = match fs::read_dir(evidence_dir.path()) {
-            Ok(entries) => match entries.collect::<Result<Vec<_>, _>>() {
-                Ok(entries) => entries,
-                Err(error) => return Some(format!("selector {test_name:?} evidence could not be read: {error}")),
-            },
-            Err(error) => {
-                return Some(format!(
-                    "selector {test_name:?} evidence directory could not be read: {error}"
-                ));
-            }
-        };
-        if entries.len() != 1
-            || entries[0].file_name() != "completed"
-            || !entries[0].file_type().is_ok_and(|file_type| file_type.is_file())
-        {
-            return Some(format!(
-                "selector {test_name:?} missing completion evidence or evidence was not unique"
-            ));
-        }
-        None
-    }
-
     #[test]
     fn test_terminate_and_reap_reports_kill_and_observation_states() {
         use std::collections::VecDeque;
+        use std::io;
+
+        use crate::tests::bounded_test_process::ReapState;
+        use crate::tests::bounded_test_process::terminate_and_reap_with;
+        use crate::tests::bounded_test_process::termination_error;
 
         fn sequence<T: Copy>(
             values: impl IntoIterator<Item = io::Result<Option<T>>>,
@@ -2839,7 +2720,7 @@ mod worker_start_tests {
 
     #[test]
     fn test_worker_monitor_rejects_missing_completion_evidence() {
-        let error = supervise_bounded_test(
+        let error = crate::tests::bounded_test_process::supervise_bounded_test(
             "execution::executor::worker_start_tests::selector_that_does_not_exist",
             Duration::from_secs(15),
         );
@@ -2851,17 +2732,6 @@ mod worker_start_tests {
         );
     }
 
-    fn run_bounded_test(test_name: &str, body: impl FnOnce()) {
-        if std::env::var_os(CHILD_MARKER).is_some() {
-            body();
-            let directory = std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory");
-            fs::write(std::path::PathBuf::from(directory).join("completed"), b"completed")
-                .expect("completion evidence should be written");
-            return;
-        }
-        let error = supervise_bounded_test(test_name, Duration::from_secs(15));
-        assert!(error.is_none(), "worker recovery subprocess failed: {error:?}");
-    }
 }
 
 #[cfg(test)]
