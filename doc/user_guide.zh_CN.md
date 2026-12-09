@@ -340,7 +340,7 @@ let result = CommandRunner::new(std::time::Duration::from_secs(10))
 
 `CommandRunner::new(timeout)` 使用调用方传入的超时；`CommandRunner::without_timeout()` 会显式禁用超时。
 
-达到 deadline 后，runner 会尝试终止受管进程树，收集可用输出，等待 I/O 辅助线程结束，并返回 `CommandError`，其 `kind()` 为 `CommandErrorKind::TimedOut`。超时错误可能只包含部分输出。
+达到 deadline 后，runner 会尝试终止受管进程树，并返回 `CommandError`，其 `kind()` 为 `CommandErrorKind::TimedOut`；错误可能包含部分输出。如果无法确认进程的最终状态，清理责任会移交出去，因此错误返回时清理可能仍在进行。收尾 I/O 时，如果 helper 的取消请求失败，且在共享确认期限内仍未确认 helper 已结束，runner 不会 join 该 helper，并会记录清理失败。这个确认等待只用于取消失败后的 helper 完成确认，不构成整个调用的硬墙钟期限。对于受管调用，应依据 operation 的 settlement 和实际释放证据，确认资源确已释放后再复用或删除。
 
 只有在明确需要无限等待时才使用 `without_timeout()`。如果配置了取消句柄或总输出预算，即使没有超时，runner 仍会轮询 timer 并管理进程树。
 
