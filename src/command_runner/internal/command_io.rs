@@ -1125,10 +1125,20 @@ mod tests {
         const TEST_NAME: &str =
             "command_runner::internal::command_io::tests::test_bounded_helper_confirmation_reaps_stalled_child";
 
-        if crate::tests::bounded_test_process::run_stalled_child_if_selected(TEST_NAME) {
+        let result = crate::tests::bounded_test_process::run_bounded_test_with_stall(
+            TEST_NAME,
+            Duration::from_millis(150),
+            Duration::from_secs(3),
+            || {
+                assert!(
+                    crate::tests::bounded_test_process::run_stalled_child_if_selected(TEST_NAME),
+                    "stalled child selector must match exactly"
+                );
+            },
+        );
+        let Some(result) = result else {
             return;
-        }
-        let result = crate::tests::bounded_test_process::supervise_stalled_child(TEST_NAME, Duration::from_millis(150));
+        };
 
         assert!(result.timed_out, "stalled child must expire its deadline");
         assert!(
@@ -1137,6 +1147,13 @@ mod tests {
         );
         assert!(result.elapsed < Duration::from_secs(2), "deadline must remain bounded");
         assert!(result.reaped, "stalled child must be terminated and reaped");
+        assert!(!result.fallback_exit_observed, "monitor must terminate before the fallback exit");
+        assert!(!result.completed, "a timed out child must not publish completion evidence");
+        assert!(
+            result.error.as_deref().is_some_and(|message| message.contains("deadline")),
+            "late successful exit must not replace the timeout classification: {:?}",
+            result.error
+        );
     }
 
     #[cfg(windows)]

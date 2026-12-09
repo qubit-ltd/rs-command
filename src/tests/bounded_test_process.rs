@@ -21,8 +21,10 @@ const CHILD_MARKER: &str = "QUBIT_BOUNDED_TEST_CHILD";
 const SELECTOR: &str = "QUBIT_BOUNDED_TEST_SELECTOR";
 const EVIDENCE_DIR: &str = "QUBIT_BOUNDED_TEST_EVIDENCE_DIR";
 const STALLED_CHILD: &str = "QUBIT_BOUNDED_TEST_STALLED_CHILD";
+const STALL_FALLBACK: &str = "QUBIT_BOUNDED_TEST_STALL_FALLBACK";
 const REAP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const REAP_GRACE: Duration = Duration::from_secs(1);
+const STALL_FALLBACK_TIMEOUT: Duration = Duration::from_secs(3);
 const DIAGNOSTIC_LIMIT: u64 = 8 * 1024;
 
 pub(crate) enum ReapState<T> {
@@ -35,10 +37,14 @@ pub(crate) struct TerminationResult<T> {
     pub(crate) reap: ReapState<T>,
 }
 
-pub(crate) struct StalledChildResult {
+#[derive(Debug)]
+pub(crate) struct BoundedTestResult {
     pub(crate) elapsed: Duration,
     pub(crate) timed_out: bool,
     pub(crate) reaped: bool,
+    pub(crate) fallback_exit_observed: bool,
+    pub(crate) completed: bool,
+    pub(crate) error: Option<String>,
 }
 
 /// Releases a test helper when its enclosing test returns or unwinds.
@@ -116,6 +122,28 @@ pub(crate) fn termination_error<T>(test_name: &str, pid: u32, result: Terminatio
 }
 
 pub(crate) fn run_bounded_test(test_name: &str, body: impl FnOnce()) {
+    let result = run_bounded_test_with_config(test_name, Duration::from_secs(15), None, false, body);
+    if let Some(error) = result.and_then(|result| result.error) {
+        panic!("bounded test subprocess failed: {error}");
+    }
+}
+
+pub(crate) fn run_bounded_test_with_stall(
+    test_name: &str,
+    timeout: Duration,
+    startup_timeout: Duration,
+    body: impl FnOnce(),
+) -> Option<BoundedTestResult> {
+    run_bounded_test_with_config(test_name, timeout, Some(startup_timeout), true, body)
+}
+
+fn run_bounded_test_with_config(
+    test_name: &str,
+    timeout: Duration,
+    startup_timeout: Option<Duration>,
+    stalled_child: bool,
+    body: impl FnOnce(),
+) -> Option<BoundedTestResult> {
     if std::env::var_os(CHILD_MARKER).is_some() {
         assert_eq!(
             std::env::var(SELECTOR).as_deref(),
@@ -126,18 +154,28 @@ pub(crate) fn run_bounded_test(test_name: &str, body: impl FnOnce()) {
         let directory = std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory");
         fs::write(std::path::PathBuf::from(directory).join("completed"), b"completed")
             .expect("completion witness should be written after test assertions");
-        return;
+        return None;
     }
-    if let Some(error) = supervise_bounded_test(test_name, Duration::from_secs(15)) {
-        panic!("bounded test subprocess failed: {error}");
-    }
+    Some(supervise_bounded_test_inner(test_name, timeout, startup_timeout, stalled_child))
 }
 
 pub(crate) fn supervise_bounded_test(test_name: &str, timeout: Duration) -> Option<String> {
+    supervise_bounded_test_inner(test_name, timeout, None, false).error
+}
+
+fn supervise_bounded_test_inner(
+    test_name: &str,
+    timeout: Duration,
+    startup_timeout: Option<Duration>,
+    stalled_child: bool,
+) -> BoundedTestResult {
     let evidence_dir = tempfile::tempdir().expect("completion evidence directory should be created");
+    let ready_path = evidence_dir.path().join("ready");
+    let fallback_path = evidence_dir.path().join("fallback");
     let diagnostics_path = evidence_dir.path().join("diagnostics");
     let diagnostics = fs::File::create(&diagnostics_path).expect("diagnostics file should be created");
-    let child = Command::new(std::env::current_exe().expect("test executable should be available"))
+    let mut command = Command::new(std::env::current_exe().expect("test executable should be available"));
+    command
         .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
         .env(CHILD_MARKER, "1")
         .env(SELECTOR, test_name)
@@ -145,60 +183,143 @@ pub(crate) fn supervise_bounded_test(test_name: &str, timeout: Duration) -> Opti
         .stdout(Stdio::from(
             diagnostics.try_clone().expect("diagnostic handle should clone"),
         ))
-        .stderr(Stdio::from(diagnostics))
-        .spawn();
+        .stderr(Stdio::from(diagnostics));
+    if stalled_child {
+        command.env(STALLED_CHILD, "1").env(STALL_FALLBACK, "1");
+    }
+    let child = command.spawn();
     let mut child = match child {
         Ok(child) => ChildGuard(child),
         Err(error) => {
-            return Some(format!("selector {test_name:?} child could not start: {error}"));
+            return BoundedTestResult {
+                elapsed: Duration::ZERO,
+                timed_out: false,
+                reaped: false,
+                fallback_exit_observed: false,
+                completed: false,
+                error: Some(format!("selector {test_name:?} child could not start: {error}")),
+            };
         }
     };
+    let started = Instant::now();
+    if let Some(startup_timeout) = startup_timeout {
+        let startup_deadline = started + startup_timeout;
+        loop {
+            if ready_path.is_file() {
+                break;
+            }
+            match child.0.try_wait() {
+                Ok(Some(status)) => {
+                    return BoundedTestResult {
+                        elapsed: started.elapsed(),
+                        timed_out: false,
+                        reaped: true,
+                        fallback_exit_observed: fallback_path.is_file(),
+                        completed: completion_witness(evidence_dir.path()).unwrap_or(false),
+                        error: Some(format!(
+                            "selector {test_name:?} child exited before readiness with {status}: {}",
+                            read_diagnostics(&diagnostics_path)
+                        )),
+                    };
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return BoundedTestResult {
+                        elapsed: started.elapsed(),
+                        timed_out: false,
+                        reaped: false,
+                        fallback_exit_observed: fallback_path.is_file(),
+                        completed: false,
+                        error: Some(format!("selector {test_name:?} child exit could not be observed: {error}")),
+                    };
+                }
+            }
+            if Instant::now() >= startup_deadline {
+                let result = terminate_and_reap_with(
+                    child.0.kill(),
+                    || child.0.try_wait(),
+                    REAP_POLL_INTERVAL,
+                    REAP_GRACE,
+                );
+                let reaped = matches!(result.reap, ReapState::Reaped(_));
+                return BoundedTestResult {
+                    elapsed: started.elapsed(),
+                    timed_out: false,
+                    reaped,
+                    fallback_exit_observed: fallback_path.is_file(),
+                    completed: false,
+                    error: Some(format!(
+                        "selector {test_name:?} did not publish readiness before {startup_timeout:?}"
+                    )),
+                };
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
     let deadline = Instant::now() + timeout;
-    let status = loop {
+
+    loop {
         if Instant::now() >= deadline {
             let pid = child.0.id();
             let result = terminate_and_reap_with(child.0.kill(), || child.0.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
-            let reap_message = match result {
+            let (reaped, termination_message) = match result {
                 TerminationResult {
                     kill,
                     reap: ReapState::Reaped(status),
-                } => format!(
-                    "exit status {status}; kill_error={:?}; reap_state=reaped",
-                    kill.err().map(|error| error.to_string())
+                } => (
+                    true,
+                    format!("exit status {status}; kill_error={:?}; reap_state=reaped", kill.err().map(|error| error.to_string())),
                 ),
-                other => termination_error(test_name, pid, other),
+                other => (false, termination_error(test_name, pid, other)),
             };
-            return Some(format!(
-                "selector {test_name:?} exceeded {timeout:?} deadline ({reap_message})"
-            ));
+            return BoundedTestResult {
+                elapsed: started.elapsed(),
+                timed_out: true,
+                reaped,
+                fallback_exit_observed: fallback_path.is_file(),
+                completed: completion_witness(evidence_dir.path()).unwrap_or(false),
+                error: Some(format!("selector {test_name:?} exceeded {timeout:?} deadline ({termination_message})")),
+            };
         }
         match child.0.try_wait() {
-            Ok(Some(status)) => break Some(status),
+            Ok(Some(status)) => {
+                let elapsed = started.elapsed();
+                let completed = completion_witness(evidence_dir.path()).unwrap_or(false);
+                let error = if status.success() && completed {
+                    None
+                } else if !status.success() {
+                    Some(format!(
+                        "selector {test_name:?} child exited with {status}: {}",
+                        read_diagnostics(&diagnostics_path)
+                    ))
+                } else {
+                    Some(format!(
+                        "selector {test_name:?} missing completion evidence or evidence was not unique: {}",
+                        read_diagnostics(&diagnostics_path)
+                    ))
+                };
+                return BoundedTestResult {
+                    elapsed,
+                    timed_out: false,
+                    reaped: true,
+                    fallback_exit_observed: fallback_path.is_file(),
+                    completed,
+                    error,
+                };
+            }
             Ok(None) => {}
             Err(error) => {
-                return Some(format!(
-                    "selector {test_name:?} child exit could not be observed: {error}"
-                ));
+                return BoundedTestResult {
+                    elapsed: started.elapsed(),
+                    timed_out: false,
+                    reaped: false,
+                    fallback_exit_observed: fallback_path.is_file(),
+                    completed: false,
+                    error: Some(format!("selector {test_name:?} child exit could not be observed: {error}")),
+                };
             }
         }
-        thread::sleep(Duration::from_millis(10));
-    };
-    let status = status.expect("child status should be observed");
-    if !status.success() {
-        return Some(format!(
-            "selector {test_name:?} child exited with {status}: {}",
-            read_diagnostics(&diagnostics_path)
-        ));
-    }
-    match completion_witness(evidence_dir.path()) {
-        Ok(true) => None,
-        Ok(false) => Some(format!(
-            "selector {test_name:?} missing completion evidence or evidence was not unique: {}",
-            read_diagnostics(&diagnostics_path)
-        )),
-        Err(error) => Some(format!(
-            "selector {test_name:?} completion evidence could not be read: {error}"
-        )),
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -236,70 +357,17 @@ pub(crate) fn run_stalled_child_if_selected(test_name: &str) -> bool {
         Ok(test_name),
         "stalled child selector must match exactly"
     );
-    let directory = std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory");
-    fs::write(std::path::PathBuf::from(directory).join("ready"), b"ready")
-        .expect("readiness witness should be written");
-    loop {
-        thread::sleep(Duration::from_secs(1));
-    }
-}
-
-pub(crate) fn supervise_stalled_child(test_name: &str, timeout: Duration) -> StalledChildResult {
-    let evidence_dir = tempfile::tempdir().expect("child evidence directory should be created");
-    let ready = evidence_dir.path().join("ready");
-    let diagnostics_path = evidence_dir.path().join("diagnostics");
-    let diagnostics = fs::File::create(&diagnostics_path).expect("diagnostics file should be created");
-    let child = Command::new(std::env::current_exe().expect("test executable should be available"))
-        .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
-        .env(STALLED_CHILD, "1")
-        .env(SELECTOR, test_name)
-        .env(EVIDENCE_DIR, evidence_dir.path())
-        .stdout(Stdio::from(
-            diagnostics.try_clone().expect("diagnostic handle should clone"),
-        ))
-        .stderr(Stdio::from(diagnostics))
-        .spawn()
-        .expect("stalled child should start");
-    let mut child = ChildGuard(child);
-    let startup_deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        if ready.is_file() {
-            break;
-        }
-        if let Some(status) = child.0.try_wait().expect("early child exit should be observable") {
-            panic!(
-                "stalled child exited before readiness with {status}: {}",
-                read_diagnostics(&diagnostics_path)
-            );
-        }
-        assert!(
-            Instant::now() < startup_deadline,
-            "stalled child did not publish readiness"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
-    let started = Instant::now();
-    let deadline = started + timeout;
-    loop {
-        if let Some(status) = child.0.try_wait().expect("child exit should be observable") {
-            panic!("stalled child exited before deadline with {status}");
-        }
-        if Instant::now() >= deadline {
-            break;
-        }
-        thread::sleep(Duration::from_millis(5));
-    }
-    let elapsed = started.elapsed();
-    let result = terminate_and_reap_with(child.0.kill(), || child.0.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
-    let reaped = matches!(result.reap, ReapState::Reaped(_));
-    assert!(
-        result.kill.is_ok(),
-        "stalled child kill should succeed: {:?}",
-        result.kill.err()
+    let directory = std::path::PathBuf::from(
+        std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory"),
     );
-    StalledChildResult {
-        elapsed,
-        timed_out: true,
-        reaped,
+    fs::write(directory.join("ready"), b"ready")
+        .expect("readiness witness should be written");
+    let fallback = std::env::var_os(STALL_FALLBACK).is_some();
+    if fallback {
+        thread::sleep(STALL_FALLBACK_TIMEOUT);
+        fs::write(directory.join("fallback"), b"fallback")
+            .expect("fallback exit witness should be written");
+        std::process::exit(86);
     }
+    false
 }
