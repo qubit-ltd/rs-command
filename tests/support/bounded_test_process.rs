@@ -78,6 +78,15 @@ fn termination_error(test_name: &str, pid: u32, result: TerminationResult<ExitSt
     }
 }
 
+fn is_expected_hanging_termination(
+    running_timeout: bool,
+    result: &TerminationResult<ExitStatus>,
+) -> bool {
+    running_timeout
+        && result.kill.is_ok()
+        && matches!(&result.reap, ReapState::Reaped(status) if !status.success())
+}
+
 pub(crate) fn run(test_name: &str, child: impl FnOnce()) {
     if std::env::var_os(CHILD_MARKER).is_some() {
         child();
@@ -112,12 +121,13 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
         let pid = process.id();
         let kill = process.kill();
         let result = terminate_and_reap_with(kill, || process.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
+        let expected_hang = is_expected_hanging_termination(true, &result);
         return Some(match result {
             TerminationResult {
                 kill,
                 reap: ReapState::Reaped(status),
             } => format!(
-                "selector {test_name:?} pid {pid} exceeded {timeout:?} deadline (exit status {status}; kill_error={:?}; reap_state=reaped)",
+                "selector {test_name:?} pid {pid} exceeded {timeout:?} deadline (exit status {status}; kill_error={:?}; reap_state=reaped; expected_hang={expected_hang})",
                 kill.err().map(|error| error.to_string())
             ),
             other => termination_error(test_name, pid, other),
@@ -213,10 +223,33 @@ pub(crate) fn assert_hanging_child_is_reaped(test_name: &str) {
             reason.contains(&format!("selector {test_name:?}"))
                 && reason.contains("exceeded 100ms deadline")
                 && reason.contains("kill_error=None")
-                && reason.contains("reap_state=reaped")
+                && reason.contains("expected_hang=true")
         }),
         "hanging child should be killed and reaped after its deadline: {error:?}"
     );
+}
+
+pub(crate) fn assert_successful_exit_is_not_hanging_termination() {
+    let result = TerminationResult {
+        kill: Ok(()),
+        reap: ReapState::Reaped(successful_exit_status()),
+    };
+    assert!(
+        !is_expected_hanging_termination(true, &result),
+        "a successfully exited child must not satisfy the hanging-child self-check"
+    );
+}
+
+#[cfg(unix)]
+fn successful_exit_status() -> ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    ExitStatus::from_raw(0)
+}
+
+#[cfg(windows)]
+fn successful_exit_status() -> ExitStatus {
+    use std::os::windows::process::ExitStatusExt;
+    ExitStatus::from_raw(0)
 }
 
 pub(crate) fn assert_missing_completion_evidence(test_name: &str) {

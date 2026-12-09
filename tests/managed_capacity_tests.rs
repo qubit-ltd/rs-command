@@ -448,6 +448,11 @@ fn test_bounded_test_process_rejects_missing_completion_evidence() {
         "test_bounded_test_process_selector_that_does_not_exist",
     );
 }
+
+#[test]
+fn test_bounded_test_process_does_not_accept_successful_exit_as_hang() {
+    support::bounded_test_process::assert_successful_exit_is_not_hanging_termination();
+}
 #[test]
 fn test_waiter_registration_cancel_and_release_are_race_safe() {
     let s = BoundedScheduler::new(config(1, 0, 2, 8)).unwrap();
