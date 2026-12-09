@@ -18,6 +18,7 @@ use std::time::Instant;
 
 const CHILD_MARKER: &str = "QUBIT_COMMAND_BOUNDED_TEST_CHILD";
 const EVIDENCE_DIR: &str = "QUBIT_COMMAND_BOUNDED_TEST_EVIDENCE_DIR";
+const DIAGNOSTIC_FILE: &str = "diagnostic";
 const READY_MARKER: &str = "QUBIT_COMMAND_BOUNDED_TEST_READY_MARKER";
 const REAP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const REAP_GRACE: Duration = Duration::from_secs(1);
@@ -129,7 +130,11 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
         });
     };
     if !status.success() {
-        return Some(format!("selector {test_name:?} child exited with {status}"));
+        let diagnostic = fs::read_to_string(evidence_dir.path().join(DIAGNOSTIC_FILE))
+            .ok()
+            .map(|diagnostic| format!("; diagnostic={diagnostic:?}"))
+            .unwrap_or_default();
+        return Some(format!("selector {test_name:?} child exited with {status}{diagnostic}"));
     }
     completion_evidence_error(evidence_dir.path(), test_name)
 }
@@ -194,15 +199,30 @@ fn completion_evidence_error(directory: &std::path::Path, test_name: &str) -> Op
             ));
         }
     };
-    if entries.len() != 1
-        || entries[0].file_name() != "completed"
-        || !entries[0].file_type().is_ok_and(|file_type| file_type.is_file())
+    let completed_count = entries
+        .iter()
+        .filter(|entry| entry.file_name() == "completed")
+        .count();
+    let unexpected_entry = entries.iter().any(|entry| {
+        entry.file_name() != "completed" && entry.file_name() != DIAGNOSTIC_FILE
+    });
+    if completed_count != 1
+        || unexpected_entry
+        || entries.iter().any(|entry| {
+            !entry.file_type().is_ok_and(|file_type| file_type.is_file())
+        })
     {
         return Some(format!(
             "selector {test_name:?} missing completion evidence or evidence was not unique"
         ));
     }
     None
+}
+
+pub(crate) fn record_diagnostic(diagnostic: &str) {
+    let directory = std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory");
+    fs::write(std::path::PathBuf::from(directory).join(DIAGNOSTIC_FILE), diagnostic)
+        .expect("bounded test diagnostic should be written");
 }
 
 fn write_completion_evidence() {
