@@ -195,16 +195,22 @@ returned. On interruption, available bytes are retained and the corresponding
 
 On Unix, readers and stdin writers use non-blocking operations plus a wake-up
 channel so cancellation can be observed without waiting for an escaped
-descendant to close an inherited pipe. On Windows, synchronous operations are
-interrupted through `CancelSynchronousIo`. Success means the cancellation
-request succeeded; it does not establish that the helper has stopped. The
-runner then joins that helper, and this join is not limited by the 100 ms
-deadline. The runner establishes one shared 100 ms helper-confirmation
-deadline before issuing cancellation requests and consults it only when a
-Windows cancellation request fails; it is not reset for each helper or a hard
-deadline for the whole call. After that deadline expires it returns a bounded result with a
+descendant to close an inherited pipe. On Windows, synchronous operations are interrupted through
+`CancelSynchronousIo`. Before issuing any helper cancellation request, the
+runner establishes one shared 100 ms confirmation deadline. It issues all
+cancellation requests first, then finishes stdout, stderr, and stdin in that
+order. A successful request confirms only that the request was made; the runner
+still joins that helper, and the join is not limited by the deadline. After a
+failed request, the runner uses the shared deadline to confirm that helper has
+finished. If completion is still unconfirmed when the deadline expires, the
+runner skips that helper's join, retains its typed
 `StdoutCancellation`, `StderrCancellation`, or `StdinCancellation` cleanup
-failure as applicable; the helper may remain alive until its pipe closes.
+failure, and continues with the remaining helpers. For example, if stdout
+cancellation fails and its completion remains unconfirmed at expiry, the
+runner skips the stdout join and still proceeds to stderr; if stderr
+cancellation succeeded, it enters the stderr join. The deadline does not bound
+later joins or the whole call. A helper whose join was skipped may remain alive
+until its pipe closes.
 The successful-cancellation interleaving investigation is summarized in the
 [current Windows cancellation status](windows-cancellation-status.md); the
 [RC-002 verification history](rc-002-verification.md#current-summary) retains

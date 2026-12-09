@@ -134,12 +134,15 @@ spawn 时间不计入。超时、取消和总输出预算监控都使用基于 t
 的 `*_complete()` 会为 false。
 
 Unix reader 和 stdin writer 使用非阻塞操作及唤醒通道，因此不会等待逃逸的后代关闭继承
-的管道。Windows 使用 `CancelSynchronousIo` 中断同步操作。调用成功只表示取消请求成功，
-并不能证明 helper 已停止。随后 runner 会 join 该 helper；这个 join 不受 100 ms 截止时间限制。
-runner 会在发出取消请求前统一设定一个共享的 100 ms helper 确认截止时间，只有请求失败时才会
-检查该时间，且不会为每个 helper 重置；它也不是整个调用的硬期限。超过该截止时间后，runner 返回有界结果，并按需
-保留 `StdoutCancellation`、`StderrCancellation` 或 `StdinCancellation` 清理失败；对应
-helper 可能一直存活到管道关闭。
+的管道。Windows 使用 `CancelSynchronousIo` 中断同步操作。runner 会在发出任何 helper 取消请求前
+统一设定一个共享的 100 ms 确认截止时间；它先发出全部取消请求，再按 stdout、stderr、stdin
+的顺序收尾。取消成功只确认请求已发出，并不能证明 helper 已停止；runner 仍会 join 该 helper，
+且该 join 不受截止时间限制。取消请求失败后，runner 使用共享截止时间确认对应 helper 是否结束；
+若到期仍未确认结束，runner 会跳过该 helper 的 join，保留其类型化的
+`StdoutCancellation`、`StderrCancellation` 或 `StdinCancellation` 清理失败，并继续处理其余 helper。
+例如 stdout 取消失败且到期仍未确认时，会跳过 stdout join 并继续处理 stderr；若 stderr 取消成功，
+runner 会进入 stderr join。该截止时间不保证后续 join 或整个调用完成。被跳过 join 的 helper
+可能一直存活到管道关闭。
 成功取消后的交错核查摘要与当前证据见[Windows 取消状态](windows-cancellation-status.zh_CN.md)；详细审计记录保留在[RC-002 Windows 取消验证历史](rc-002-verification.md#current-summary)中。
 
 输出截断与流完整性相互独立。完整流仍可能在内存中被截断，不完整流也可能只包含少量
