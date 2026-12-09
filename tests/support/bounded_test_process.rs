@@ -91,9 +91,33 @@ pub(crate) fn run(test_name: &str, child: impl FnOnce()) {
         write_completion_evidence();
         return;
     }
-
     let error = supervise(test_name, Duration::from_secs(15), false);
     assert!(error.is_none(), "bounded test subprocess failed: {error:?}");
+}
+
+pub(crate) fn run_with_timeout(
+    test_name: &str,
+    timeout: Duration,
+    expected_diagnostic: &str,
+    child: impl FnOnce(),
+) {
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        child();
+        write_completion_evidence();
+        return;
+    }
+
+    let error = supervise(test_name, timeout, true);
+    assert!(
+        error.as_ref().is_some_and(|reason| {
+            reason.contains(&format!("selector {test_name:?}"))
+                && reason.contains(&format!("exceeded {timeout:?} deadline"))
+                && reason.contains("reap_state=reaped")
+                && reason.contains("expected_hang=true")
+                && reason.contains(expected_diagnostic)
+        }),
+        "bounded test subprocess should time out and be reaped: {error:?}"
+    );
 }
 
 fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
@@ -112,7 +136,7 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
             .env(READY_MARKER, ready_path);
     }
     let mut process = command.spawn().expect("bounded test subprocess should start");
-    if hang && let Some(error) = wait_until_ready(test_name, &mut process, evidence_dir.path().join("ready")) {
+    if hang && let Some(error) = wait_until_ready(test_name, &mut process, evidence_dir.path().join("ready"), Duration::from_secs(2)) {
         return Some(error);
     }
     let Some(status) = wait_for_exit(&mut process, timeout) else {
@@ -120,15 +144,25 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
         let kill = process.kill();
         let result = terminate_and_reap_with(kill, || process.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
         let expected_hang = is_expected_hanging_termination(true, &result);
+        let diagnostic = read_diagnostic_fragment(&evidence_dir.path().join(DIAGNOSTIC_FILE))
+            .map(|diagnostic| format!("; diagnostic={diagnostic:?}"))
+            .unwrap_or_default();
         return Some(match result {
             TerminationResult {
                 kill,
                 reap: ReapState::Reaped(status),
             } => format!(
-                "selector {test_name:?} pid {pid} exceeded {timeout:?} deadline (exit status {status}; kill_error={:?}; reap_state=reaped; expected_hang={expected_hang})",
+                "selector {test_name:?} pid {pid} exceeded {timeout:?} deadline (exit status {status}; kill_error={:?}; reap_state=reaped; expected_hang={expected_hang}){diagnostic}",
                 kill.err().map(|error| error.to_string())
             ),
-            other => termination_error(test_name, pid, other),
+            TerminationResult {
+                kill,
+                reap: ReapState::Unconfirmed(observe_error),
+            } => format!(
+                "selector {test_name:?} pid {pid} exceeded {timeout:?} deadline (kill_error={:?}; reap_state=unconfirmed; observe_error={:?}){diagnostic}",
+                kill.err().map(|error| error.to_string()),
+                observe_error.map(|error| error.to_string())
+            ),
         });
     };
     if !status.success() {
@@ -153,8 +187,8 @@ fn read_diagnostic_fragment(path: &std::path::Path) -> Option<String> {
     Some(diagnostic)
 }
 
-fn wait_until_ready(test_name: &str, process: &mut Child, ready_path: std::path::PathBuf) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+fn wait_until_ready(test_name: &str, process: &mut Child, ready_path: std::path::PathBuf, timeout: Duration) -> Option<String> {
+    let deadline = Instant::now() + timeout;
     loop {
         if ready_path.is_file() {
             return None;
@@ -173,7 +207,7 @@ fn wait_until_ready(test_name: &str, process: &mut Child, ready_path: std::path:
                     kill,
                     reap: ReapState::Reaped(status),
                 } => format!(
-                    "selector {test_name:?} pid {pid} hanging child did not become ready within 15s (exit status {status}; kill_error={:?}; reap_state=reaped)",
+                    "selector {test_name:?} pid {pid} hanging child did not become ready within {timeout:?} (exit status {status}; kill_error={:?}; reap_state=reaped)",
                     kill.err().map(|error| error.to_string())
                 ),
                 other => termination_error(&format!("{test_name:?} ready timeout"), pid, other),
@@ -234,6 +268,11 @@ pub(crate) fn record_diagnostic(diagnostic: &str) {
     let directory = std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory");
     fs::write(std::path::PathBuf::from(directory).join(DIAGNOSTIC_FILE), diagnostic)
         .expect("bounded test diagnostic should be written");
+}
+
+pub(crate) fn write_ready_evidence() {
+    let path = std::env::var_os(READY_MARKER).expect("parent should provide ready marker");
+    fs::write(path, b"ready").expect("ready evidence should be written");
 }
 
 fn write_completion_evidence() {
