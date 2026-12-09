@@ -2813,8 +2813,11 @@ mod worker_start_tests {
             Duration::ZERO,
             Duration::from_secs(1),
         );
-        assert!(rejected_then_exited.kill.is_err());
-        assert!(matches!(rejected_then_exited.reap, ReapState::Reaped(7)));
+        let diagnostic = termination_error("controlled_selector", 42, rejected_then_exited);
+        assert!(diagnostic.contains("selector \"controlled_selector\""));
+        assert!(diagnostic.contains("pid 42"));
+        assert!(diagnostic.contains("kill rejected"));
+        assert!(diagnostic.contains("reap_state=reaped"));
 
         let killed_and_reaped = terminate_and_reap_with(
             Ok(()), sequence([Ok(Some(8))]), Duration::ZERO, Duration::ZERO,
