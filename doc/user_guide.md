@@ -343,7 +343,7 @@ let result = CommandRunner::new(std::time::Duration::from_secs(10))
 
 `CommandRunner::new(timeout)` uses the timeout supplied by the caller; `CommandRunner::without_timeout()` explicitly disables the timeout.
 
-When the deadline is reached, the runner attempts to terminate the managed process tree, collects available output, joins its I/O helpers, and returns a `CommandError` whose `kind()` is `CommandErrorKind::TimedOut`. A timeout error can contain partial output.
+When the deadline is reached, the runner attempts to terminate the managed process tree and returns a `CommandError` whose `kind()` is `CommandErrorKind::TimedOut`; the error can contain partial output. If termination does not establish the process's final status, cleanup ownership is handed off and the error may return while cleanup is still in progress. During I/O cleanup, if a helper cancellation request fails and the helper is not confirmed finished by the shared confirmation deadline, the runner does not join that helper and records a cleanup failure. The confirmation wait covers helper completion after a failed cancellation; it is not a hard wall-clock deadline for the whole call. For managed calls, use the operation's settlement and release evidence to determine when its resources are actually released before reusing or removing them.
 
 Use `without_timeout()` only when an unlimited wait is deliberate. If cancellation or a total output budget is configured, the runner still polls its timer and manages the process tree even without a timeout.
 
