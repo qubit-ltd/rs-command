@@ -105,23 +105,18 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
             .env(READY_MARKER, ready_path);
     }
     let mut process = command.spawn().expect("bounded test subprocess should start");
-    if hang
-        && let Some(error) =
-            wait_until_ready(test_name, &mut process, evidence_dir.path().join("ready"))
-    {
+    if hang && let Some(error) = wait_until_ready(test_name, &mut process, evidence_dir.path().join("ready")) {
         return Some(error);
     }
     let Some(status) = wait_for_exit(&mut process, timeout) else {
         let pid = process.id();
         let kill = process.kill();
-        let result = terminate_and_reap_with(
-            kill,
-            || process.try_wait(),
-            REAP_POLL_INTERVAL,
-            REAP_GRACE,
-        );
+        let result = terminate_and_reap_with(kill, || process.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
         return Some(match result {
-            TerminationResult { kill, reap: ReapState::Reaped(status) } => format!(
+            TerminationResult {
+                kill,
+                reap: ReapState::Reaped(status),
+            } => format!(
                 "selector {test_name:?} pid {pid} exceeded {timeout:?} deadline (exit status {status}; kill_error={:?}; reap_state=reaped)",
                 kill.err().map(|error| error.to_string())
             ),
@@ -134,11 +129,7 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
     completion_evidence_error(evidence_dir.path(), test_name)
 }
 
-fn wait_until_ready(
-    test_name: &str,
-    process: &mut Child,
-    ready_path: std::path::PathBuf,
-) -> Option<String> {
+fn wait_until_ready(test_name: &str, process: &mut Child, ready_path: std::path::PathBuf) -> Option<String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         if ready_path.is_file() {
@@ -152,14 +143,12 @@ fn wait_until_ready(
         if Instant::now() >= deadline {
             let pid = process.id();
             let kill = process.kill();
-            let result = terminate_and_reap_with(
-                kill,
-                || process.try_wait(),
-                REAP_POLL_INTERVAL,
-                REAP_GRACE,
-            );
+            let result = terminate_and_reap_with(kill, || process.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
             return Some(match result {
-                TerminationResult { kill, reap: ReapState::Reaped(status) } => format!(
+                TerminationResult {
+                    kill,
+                    reap: ReapState::Reaped(status),
+                } => format!(
                     "selector {test_name:?} pid {pid} hanging child did not become ready within 15s (exit status {status}; kill_error={:?}; reap_state=reaped)",
                     kill.err().map(|error| error.to_string())
                 ),

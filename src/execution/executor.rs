@@ -2713,9 +2713,9 @@ mod worker_start_tests {
     fn termination_error<T>(test_name: &str, pid: u32, result: TerminationResult<T>) -> String {
         let kill_error = result.kill.err().map(|error| error.to_string());
         match result.reap {
-            ReapState::Reaped(_) => format!(
-                "selector {test_name:?} pid {pid} termination kill_error={kill_error:?} reap_state=reaped"
-            ),
+            ReapState::Reaped(_) => {
+                format!("selector {test_name:?} pid {pid} termination kill_error={kill_error:?} reap_state=reaped")
+            }
             ReapState::Unconfirmed(observe_error) => format!(
                 "selector {test_name:?} pid {pid} termination kill_error={kill_error:?} reap_state=unconfirmed observe_error={:?}",
                 observe_error.map(|error| error.to_string())
@@ -2741,14 +2741,12 @@ mod worker_start_tests {
             if Instant::now() >= deadline {
                 let pid = child.id();
                 let kill = child.kill();
-                let result = terminate_and_reap_with(
-                    kill,
-                    || child.try_wait(),
-                    REAP_POLL_INTERVAL,
-                    REAP_GRACE,
-                );
+                let result = terminate_and_reap_with(kill, || child.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
                 return Some(match result {
-                    TerminationResult { kill, reap: ReapState::Reaped(status) } => format!(
+                    TerminationResult {
+                        kill,
+                        reap: ReapState::Reaped(status),
+                    } => format!(
                         "selector {test_name:?} pid {pid} exceeded {timeout:?} deadline (exit status {status}; kill_error={:?}; reap_state=reaped)",
                         kill.err().map(|error| error.to_string())
                     ),
@@ -2791,11 +2789,7 @@ mod worker_start_tests {
             values: impl IntoIterator<Item = io::Result<Option<T>>>,
         ) -> impl FnMut() -> io::Result<Option<T>> {
             let mut values = VecDeque::from_iter(values);
-            move || {
-                values
-                    .pop_front()
-                    .expect("observation sequence should be available")
-            }
+            move || values.pop_front().expect("observation sequence should be available")
         }
 
         let rejected_alive = terminate_and_reap_with(
@@ -2819,15 +2813,13 @@ mod worker_start_tests {
         assert!(diagnostic.contains("kill rejected"));
         assert!(diagnostic.contains("reap_state=reaped"));
 
-        let killed_and_reaped = terminate_and_reap_with(
-            Ok(()), sequence([Ok(Some(8))]), Duration::ZERO, Duration::ZERO,
-        );
+        let killed_and_reaped =
+            terminate_and_reap_with(Ok(()), sequence([Ok(Some(8))]), Duration::ZERO, Duration::ZERO);
         assert!(killed_and_reaped.kill.is_ok());
         assert!(matches!(killed_and_reaped.reap, ReapState::Reaped(8)));
 
-        let killed_unobserved = terminate_and_reap_with(
-            Ok(()), sequence::<u8>([Ok(None)]), Duration::ZERO, Duration::ZERO,
-        );
+        let killed_unobserved =
+            terminate_and_reap_with(Ok(()), sequence::<u8>([Ok(None)]), Duration::ZERO, Duration::ZERO);
         assert!(killed_unobserved.kill.is_ok());
         assert!(matches!(killed_unobserved.reap, ReapState::Unconfirmed(None)));
 
