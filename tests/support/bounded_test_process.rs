@@ -78,13 +78,8 @@ fn termination_error(test_name: &str, pid: u32, result: TerminationResult<ExitSt
     }
 }
 
-fn is_expected_hanging_termination(
-    running_timeout: bool,
-    result: &TerminationResult<ExitStatus>,
-) -> bool {
-    running_timeout
-        && result.kill.is_ok()
-        && matches!(&result.reap, ReapState::Reaped(status) if !status.success())
+fn is_expected_hanging_termination(running_timeout: bool, result: &TerminationResult<ExitStatus>) -> bool {
+    running_timeout && result.kill.is_ok() && matches!(&result.reap, ReapState::Reaped(status) if !status.success())
 }
 
 pub(crate) fn run(test_name: &str, child: impl FnOnce()) {
