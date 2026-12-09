@@ -426,6 +426,11 @@ fn assert_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progres
 fn test_bounded_test_process_kills_and_reaps_hanging_child() {
     if std::env::var_os("QUBIT_COMMAND_BOUNDED_TEST_CHILD").is_some() {
         if std::env::var_os("QUBIT_COMMAND_BOUNDED_TEST_HANG").is_some() {
+            std::fs::write(
+                std::env::var_os("QUBIT_COMMAND_BOUNDED_TEST_READY_MARKER").unwrap(),
+                b"ready",
+            )
+            .unwrap();
             loop {
                 std::thread::park();
             }
@@ -434,6 +439,13 @@ fn test_bounded_test_process_kills_and_reaps_hanging_child() {
     }
     support::bounded_test_process::assert_hanging_child_is_reaped(
         "test_bounded_test_process_kills_and_reaps_hanging_child",
+    );
+}
+
+#[test]
+fn test_bounded_test_process_rejects_missing_completion_evidence() {
+    support::bounded_test_process::assert_missing_completion_evidence(
+        "test_bounded_test_process_selector_that_does_not_exist",
     );
 }
 #[test]
