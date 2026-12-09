@@ -7,6 +7,7 @@
 // =============================================================================
 
 use std::fs;
+use std::io;
 use std::process::Child;
 use std::process::Command;
 use std::process::ExitStatus;
@@ -18,6 +19,64 @@ use std::time::Instant;
 const CHILD_MARKER: &str = "QUBIT_COMMAND_BOUNDED_TEST_CHILD";
 const EVIDENCE_DIR: &str = "QUBIT_COMMAND_BOUNDED_TEST_EVIDENCE_DIR";
 const READY_MARKER: &str = "QUBIT_COMMAND_BOUNDED_TEST_READY_MARKER";
+const REAP_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const REAP_GRACE: Duration = Duration::from_secs(1);
+
+enum ReapState<T> {
+    Reaped(T),
+    Unconfirmed(Option<io::Error>),
+}
+
+struct TerminationResult<T> {
+    kill: io::Result<()>,
+    reap: ReapState<T>,
+}
+
+fn terminate_and_reap_with<T>(
+    kill: io::Result<()>,
+    mut observe: impl FnMut() -> io::Result<Option<T>>,
+    poll_interval: Duration,
+    grace: Duration,
+) -> TerminationResult<T> {
+    let deadline = Instant::now() + grace;
+    loop {
+        match observe() {
+            Ok(Some(status)) => {
+                return TerminationResult {
+                    kill,
+                    reap: ReapState::Reaped(status),
+                };
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return TerminationResult {
+                    kill,
+                    reap: ReapState::Unconfirmed(Some(error)),
+                };
+            }
+        }
+        if Instant::now() >= deadline {
+            return TerminationResult {
+                kill,
+                reap: ReapState::Unconfirmed(None),
+            };
+        }
+        thread::sleep(poll_interval.min(deadline.saturating_duration_since(Instant::now())));
+    }
+}
+
+fn termination_error(test_name: &str, pid: u32, result: TerminationResult<ExitStatus>) -> String {
+    let kill_error = result.kill.err().map(|error| error.to_string());
+    match result.reap {
+        ReapState::Reaped(status) => format!(
+            "selector {test_name:?} pid {pid} kill_error={kill_error:?} reap_state=reaped (exit status {status})"
+        ),
+        ReapState::Unconfirmed(observe_error) => format!(
+            "selector {test_name:?} pid {pid} kill_error={kill_error:?} reap_state=unconfirmed observe_error={:?}",
+            observe_error.map(|error| error.to_string())
+        ),
+    }
+}
 
 pub(crate) fn run(test_name: &str, child: impl FnOnce()) {
     if std::env::var_os(CHILD_MARKER).is_some() {
@@ -46,19 +105,28 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
             .env(READY_MARKER, ready_path);
     }
     let mut process = command.spawn().expect("bounded test subprocess should start");
-    if hang && let Some(error) = wait_until_ready(&mut process, evidence_dir.path().join("ready")) {
+    if hang
+        && let Some(error) =
+            wait_until_ready(test_name, &mut process, evidence_dir.path().join("ready"))
+    {
         return Some(error);
     }
     let Some(status) = wait_for_exit(&mut process, timeout) else {
-        let status = kill_and_reap(&mut process);
-        if status.success() {
-            return Some(format!(
-                "selector {test_name:?} timed out after {timeout:?} and then exited successfully"
-            ));
-        }
-        return Some(format!(
-            "selector {test_name:?} exceeded {timeout:?} deadline (exit status {status})"
-        ));
+        let pid = process.id();
+        let kill = process.kill();
+        let result = terminate_and_reap_with(
+            kill,
+            || process.try_wait(),
+            REAP_POLL_INTERVAL,
+            REAP_GRACE,
+        );
+        return Some(match result {
+            TerminationResult { kill, reap: ReapState::Reaped(status) } => format!(
+                "selector {test_name:?} pid {pid} exceeded {timeout:?} deadline (exit status {status}; kill_error={:?}; reap_state=reaped)",
+                kill.err().map(|error| error.to_string())
+            ),
+            other => termination_error(test_name, pid, other),
+        });
     };
     if !status.success() {
         return Some(format!("selector {test_name:?} child exited with {status}"));
@@ -66,7 +134,11 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
     completion_evidence_error(evidence_dir.path(), test_name)
 }
 
-fn wait_until_ready(process: &mut Child, ready_path: std::path::PathBuf) -> Option<String> {
+fn wait_until_ready(
+    test_name: &str,
+    process: &mut Child,
+    ready_path: std::path::PathBuf,
+) -> Option<String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         if ready_path.is_file() {
@@ -78,10 +150,21 @@ fn wait_until_ready(process: &mut Child, ready_path: std::path::PathBuf) -> Opti
             ));
         }
         if Instant::now() >= deadline {
-            let status = kill_and_reap(process);
-            return Some(format!(
-                "hanging selector did not become ready within 15s (exit status {status})"
-            ));
+            let pid = process.id();
+            let kill = process.kill();
+            let result = terminate_and_reap_with(
+                kill,
+                || process.try_wait(),
+                REAP_POLL_INTERVAL,
+                REAP_GRACE,
+            );
+            return Some(match result {
+                TerminationResult { kill, reap: ReapState::Reaped(status) } => format!(
+                    "selector {test_name:?} pid {pid} hanging child did not become ready within 15s (exit status {status}; kill_error={:?}; reap_state=reaped)",
+                    kill.err().map(|error| error.to_string())
+                ),
+                other => termination_error(&format!("{test_name:?} ready timeout"), pid, other),
+            });
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -98,11 +181,6 @@ fn wait_for_exit(process: &mut Child, timeout: Duration) -> Option<ExitStatus> {
         }
         thread::sleep(Duration::from_millis(10));
     }
-}
-
-fn kill_and_reap(process: &mut Child) -> ExitStatus {
-    let _ = process.kill();
-    process.wait().expect("terminated child should be reaped")
 }
 
 fn completion_evidence_error(directory: &std::path::Path, test_name: &str) -> Option<String> {
@@ -143,7 +221,10 @@ pub(crate) fn assert_hanging_child_is_reaped(test_name: &str) {
     let error = supervise(test_name, Duration::from_millis(100), true);
     assert!(
         error.as_ref().is_some_and(|reason| {
-            reason.contains(&format!("selector {test_name:?}")) && reason.contains("exceeded 100ms deadline")
+            reason.contains(&format!("selector {test_name:?}"))
+                && reason.contains("exceeded 100ms deadline")
+                && reason.contains("kill_error=None")
+                && reason.contains("reap_state=reaped")
         }),
         "hanging child should be killed and reaped after its deadline: {error:?}"
     );
