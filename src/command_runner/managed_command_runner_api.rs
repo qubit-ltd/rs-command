@@ -219,11 +219,14 @@ pub trait ManagedCommandRunnerApi {
     /// stdin, stdout, and stderr endpoints were created; it does not mean the
     /// backend prepared the command or spawned the process successfully.
     /// Backend preparation and spawn failures are published through the
-    /// session's operation handle. Use
-    /// [`crate::CommandSessionApi::take_operation`] (or borrow it with
-    /// [`crate::CommandSessionApi::operation`]) to observe the
-    /// outcome, then observe settlement separately when cleanup or resource
-    /// release matters.
+    /// session's operation handle. Call
+    /// [`crate::CommandSessionApi::take_operation`] to obtain the mutable
+    /// handle, then use [`qubit_operation::OperationHandle::wait_outcome`] or
+    /// [`qubit_operation::OperationHandle::try_take_outcome`] to consume its
+    /// full typed outcome. The shared handle from
+    /// [`crate::CommandSessionApi::operation`] is for read-only state, summary,
+    /// and settlement observation. Observe settlement separately when cleanup
+    /// or resource release matters.
     ///
     /// # Parameters
     ///
@@ -255,11 +258,14 @@ pub trait ManagedCommandRunnerApi {
     /// stdin, stdout, and stderr endpoints were created; it does not mean the
     /// backend prepared the resources or spawned the process successfully.
     /// Backend preparation and spawn failures are published through the
-    /// session's operation handle. Use
-    /// [`crate::CommandSessionApi::take_operation`] (or borrow it with
-    /// [`crate::CommandSessionApi::operation`]) to observe the
-    /// outcome, then observe settlement separately when cleanup or resource
-    /// release matters.
+    /// session's operation handle. Call
+    /// [`crate::CommandSessionApi::take_operation`] to obtain the mutable
+    /// handle, then use [`qubit_operation::OperationHandle::wait_outcome`] or
+    /// [`qubit_operation::OperationHandle::try_take_outcome`] to consume its
+    /// full typed outcome. The shared handle from
+    /// [`crate::CommandSessionApi::operation`] is for read-only state, summary,
+    /// and settlement observation. Observe settlement separately when cleanup
+    /// or resource release matters.
     ///
     /// # Parameters
     ///
@@ -356,11 +362,14 @@ pub trait ManagedCommandRunnerApi {
     /// stdin, stdout, and stderr endpoints were created; it does not mean the
     /// backend prepared the command or spawned the process successfully.
     /// Backend preparation and spawn failures are published through the
-    /// session's operation handle. Use
-    /// [`crate::CommandSessionApi::take_operation`] (or borrow it with
-    /// [`crate::CommandSessionApi::operation`]) to observe the
-    /// outcome, then observe settlement separately when cleanup or resource
-    /// release matters.
+    /// session's operation handle. Call
+    /// [`crate::CommandSessionApi::take_operation`] to obtain the mutable
+    /// handle, then use [`qubit_operation::OperationHandle::wait_outcome`] or
+    /// [`qubit_operation::OperationHandle::try_take_outcome`] to consume its
+    /// full typed outcome. The shared handle from
+    /// [`crate::CommandSessionApi::operation`] is for read-only state, summary,
+    /// and settlement observation. Observe settlement separately when cleanup
+    /// or resource release matters.
     ///
     /// # Parameters
     ///
@@ -395,11 +404,14 @@ pub trait ManagedCommandRunnerApi {
     /// stdin, stdout, and stderr endpoints were created; it does not mean the
     /// backend prepared the resources or spawned the process successfully.
     /// Backend preparation and spawn failures are published through the
-    /// session's operation handle. Use
-    /// [`crate::CommandSessionApi::take_operation`] (or borrow it with
-    /// [`crate::CommandSessionApi::operation`]) to observe the
-    /// outcome, then observe settlement separately when cleanup or resource
-    /// release matters.
+    /// session's operation handle. Call
+    /// [`crate::CommandSessionApi::take_operation`] to obtain the mutable
+    /// handle, then use [`qubit_operation::OperationHandle::wait_outcome`] or
+    /// [`qubit_operation::OperationHandle::try_take_outcome`] to consume its
+    /// full typed outcome. The shared handle from
+    /// [`crate::CommandSessionApi::operation`] is for read-only state, summary,
+    /// and settlement observation. Observe settlement separately when cleanup
+    /// or resource release matters.
     ///
     /// # Parameters
     ///
@@ -653,7 +665,9 @@ impl ManagedCommandRunnerApi for crate::CommandRunner {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission or session startup fails.
+    /// Returns a direct error if request snapshotting or executor/manager
+    /// admission fails. Backend preparation and spawn failures after admission
+    /// are reported through the operation outcome.
     #[cfg(feature = "async")]
     async fn start_session<'a>(
         &'a self,
@@ -677,7 +691,9 @@ impl ManagedCommandRunnerApi for crate::CommandRunner {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission or session startup fails.
+    /// Returns a direct error if request snapshotting, resource-byte capacity,
+    /// or executor/manager admission fails. Backend preparation and spawn
+    /// failures after admission are reported through the operation outcome.
     #[cfg(feature = "async")]
     async fn start_session_resources<'a>(
         &'a self,
@@ -776,7 +792,9 @@ impl ManagedCommandRunnerApi for crate::CommandRunner {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission or session startup fails.
+    /// Returns a direct error if request snapshotting, scope group binding, or
+    /// executor/manager admission fails. Backend preparation and spawn
+    /// failures after admission are reported through the operation outcome.
     #[cfg(feature = "async")]
     async fn start_session_in<'a>(
         &'a self,
@@ -802,7 +820,10 @@ impl ManagedCommandRunnerApi for crate::CommandRunner {
     ///
     /// # Errors
     ///
-    /// Returns an error if submission or session startup fails.
+    /// Returns a direct error if request snapshotting, resource-byte capacity,
+    /// scope group binding, or executor/manager admission fails. Backend
+    /// preparation and spawn failures after admission are reported through the
+    /// operation outcome.
     #[cfg(feature = "async")]
     async fn start_session_resources_in<'a>(
         &'a self,
