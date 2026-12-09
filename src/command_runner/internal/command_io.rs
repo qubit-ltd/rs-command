@@ -623,6 +623,8 @@ mod tests {
     use super::super::stdin_writer::StdinWriter;
     use super::CommandIo;
     use super::HELPER_CANCELLATION_CONFIRMATION_TIMEOUT;
+    use crate::tests::bounded_test_process::ReleaseGuard;
+    use crate::tests::bounded_test_process::run_bounded_test;
     #[cfg(windows)]
     use super::cancel_and_join_started_helpers;
     use super::finish_helpers_with_wait;
@@ -885,19 +887,26 @@ mod tests {
 
     #[test]
     fn test_finish_helpers_detaches_after_confirmation_timeout() {
-        let release = Arc::new(AtomicBool::new(false));
-        let blocked = blocked_reader(&release, "stdout cancellation failed");
-        let (stderr_cancellation, _stderr_token) = IoCancellation::pair().expect("stderr cancellation should create");
-        let stderr = completed_reader(stderr_cancellation);
-        let started = Instant::now();
+        run_bounded_test(
+            "command_runner::internal::command_io::tests::test_finish_helpers_detaches_after_confirmation_timeout",
+            || {
+                let release = Arc::new(AtomicBool::new(false));
+                let release_on_drop = Arc::clone(&release);
+                let _release_guard = ReleaseGuard::new(move || release_on_drop.store(true, Ordering::Release));
+                let blocked = blocked_reader(&release, "stdout cancellation failed");
+                let (stderr_cancellation, _stderr_token) = IoCancellation::pair().expect("stderr cancellation should create");
+                let stderr = completed_reader(stderr_cancellation);
+                let started = Instant::now();
 
-        let failures = CommandIo::new(blocked, stderr, None).cancel_and_join("test command");
-        release.store(true, Ordering::Release);
+                let failures = CommandIo::new(blocked, stderr, None).cancel_and_join("test command");
+                release.store(true, Ordering::Release);
 
-        assert!(started.elapsed() >= HELPER_CANCELLATION_CONFIRMATION_TIMEOUT);
-        assert!(started.elapsed() < Duration::from_secs(1));
-        assert_eq!(failures.len(), 1);
-        assert!(matches!(failures[0], CommandCleanupFailure::StdoutCancellation { .. }));
+                assert!(started.elapsed() >= HELPER_CANCELLATION_CONFIRMATION_TIMEOUT);
+                assert!(started.elapsed() < Duration::from_secs(1));
+                assert_eq!(failures.len(), 1);
+                assert!(matches!(failures[0], CommandCleanupFailure::StdoutCancellation { .. }));
+            },
+        );
     }
 
     #[test]
@@ -911,23 +920,30 @@ mod tests {
 
     #[test]
     fn test_cancel_and_collect_keeps_empty_incomplete_output_for_detached_reader() {
-        let release = Arc::new(AtomicBool::new(false));
-        let stdout = blocked_reader(&release, "stdout cancellation failed");
-        let stderr = completed_reader(IoCancellation::pair().expect("stderr cancellation should initialize").0);
-        let status = std::process::Command::new("rustc")
-            .arg("--version")
-            .status()
-            .expect("rustc should provide an exit status");
+        run_bounded_test(
+            "command_runner::internal::command_io::tests::test_cancel_and_collect_keeps_empty_incomplete_output_for_detached_reader",
+            || {
+                let release = Arc::new(AtomicBool::new(false));
+                let release_on_drop = Arc::clone(&release);
+                let _release_guard = ReleaseGuard::new(move || release_on_drop.store(true, Ordering::Release));
+                let stdout = blocked_reader(&release, "stdout cancellation failed");
+                let stderr = completed_reader(IoCancellation::pair().expect("stderr cancellation should initialize").0);
+                let status = std::process::Command::new("rustc")
+                    .arg("--version")
+                    .status()
+                    .expect("rustc should provide an exit status");
 
-        let (result, failures) =
-            CommandIo::new(stdout, stderr, None).cancel_and_collect("command", status, || Ok(Duration::ZERO));
-        release.store(true, Ordering::Release);
-        let output = result.expect("detaching a reader should still produce a command result");
+                let (result, failures) =
+                    CommandIo::new(stdout, stderr, None).cancel_and_collect("command", status, || Ok(Duration::ZERO));
+                release.store(true, Ordering::Release);
+                let output = result.expect("detaching a reader should still produce a command result");
 
-        assert!(output.stdout().is_empty());
-        assert!(!output.stdout_complete());
-        assert_eq!(failures.len(), 1);
-        assert!(matches!(failures[0], CommandCleanupFailure::StdoutCancellation { .. }));
+                assert!(output.stdout().is_empty());
+                assert!(!output.stdout_complete());
+                assert_eq!(failures.len(), 1);
+                assert!(matches!(failures[0], CommandCleanupFailure::StdoutCancellation { .. }));
+            },
+        );
     }
 
     #[test]
@@ -1071,29 +1087,52 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn test_error_not_found_requires_bounded_helper_confirmation() {
-        let release = Arc::new(AtomicBool::new(false));
-        let worker_release = Arc::clone(&release);
-        let reader = OutputReader::new(
-            thread::spawn(move || {
-                while !worker_release.load(Ordering::Acquire) {
-                    thread::yield_now();
-                }
-                Ok(CapturedOutput::default())
-            }),
-            IoCancellation::failing_raw_os_error(1168),
+        run_bounded_test(
+            "command_runner::internal::command_io::tests::test_error_not_found_requires_bounded_helper_confirmation",
+            || {
+                let release = Arc::new(AtomicBool::new(false));
+                let release_on_drop = Arc::clone(&release);
+                let _release_guard = ReleaseGuard::new(move || release_on_drop.store(true, Ordering::Release));
+                let worker_release = Arc::clone(&release);
+                let reader = OutputReader::new(
+                    thread::spawn(move || {
+                        while !worker_release.load(Ordering::Acquire) {
+                            thread::yield_now();
+                        }
+                        Ok(CapturedOutput::default())
+                    }),
+                    IoCancellation::failing_raw_os_error(1168),
+                );
+                let started = Instant::now();
+
+                let failures = cancel_and_join_started_helpers("test command", Some(reader), None, None);
+                let elapsed = started.elapsed();
+                release.store(true, Ordering::Release);
+
+                assert!(elapsed >= HELPER_CANCELLATION_CONFIRMATION_TIMEOUT);
+                assert!(matches!(
+                    failures.as_slice(),
+                    [CommandCleanupFailure::StdoutCancellation { source }]
+                        if source.raw_os_error() == Some(1168)
+                ));
+            },
         );
-        let started = Instant::now();
+    }
 
-        let failures = cancel_and_join_started_helpers("test command", Some(reader), None, None);
-        let elapsed = started.elapsed();
-        release.store(true, Ordering::Release);
+    #[test]
+    fn test_bounded_helper_confirmation_reaps_stalled_child() {
+        const TEST_NAME: &str =
+            "command_runner::internal::command_io::tests::test_bounded_helper_confirmation_reaps_stalled_child";
 
-        assert!(elapsed >= HELPER_CANCELLATION_CONFIRMATION_TIMEOUT);
-        assert!(matches!(
-            failures.as_slice(),
-            [CommandCleanupFailure::StdoutCancellation { source }]
-                if source.raw_os_error() == Some(1168)
-        ));
+        if crate::tests::bounded_test_process::run_stalled_child_if_selected(TEST_NAME) {
+            return;
+        }
+        let result = crate::tests::bounded_test_process::supervise_stalled_child(TEST_NAME, Duration::from_millis(150));
+
+        assert!(result.timed_out, "stalled child must expire its deadline");
+        assert!(result.elapsed >= Duration::from_millis(150), "deadline starts after readiness");
+        assert!(result.elapsed < Duration::from_secs(2), "deadline must remain bounded");
+        assert!(result.reaped, "stalled child must be terminated and reaped");
     }
 
     #[cfg(windows)]

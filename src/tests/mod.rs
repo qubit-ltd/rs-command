@@ -10,3 +10,4 @@
 
 mod command_error_reason_tests;
 mod command_error_tests;
+pub(crate) mod bounded_test_process;
