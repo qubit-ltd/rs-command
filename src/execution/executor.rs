@@ -2731,7 +2731,6 @@ mod worker_start_tests {
             "monitor should report missing completion evidence, got {error:?}"
         );
     }
-
 }
 
 #[cfg(test)]

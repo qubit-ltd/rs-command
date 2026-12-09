@@ -63,12 +63,7 @@ struct ChildGuard(Child);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if self.0.try_wait().ok().flatten().is_none() {
-            let _ = terminate_and_reap_with(
-                self.0.kill(),
-                || self.0.try_wait(),
-                REAP_POLL_INTERVAL,
-                REAP_GRACE,
-            );
+            let _ = terminate_and_reap_with(self.0.kill(), || self.0.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
         }
     }
 }
@@ -107,17 +102,11 @@ pub(crate) fn terminate_and_reap_with<T>(
     }
 }
 
-pub(crate) fn termination_error<T>(
-    test_name: &str,
-    pid: u32,
-    result: TerminationResult<T>,
-) -> String {
+pub(crate) fn termination_error<T>(test_name: &str, pid: u32, result: TerminationResult<T>) -> String {
     let kill_error = result.kill.err().map(|error| error.to_string());
     match result.reap {
         ReapState::Reaped(_) => {
-            format!(
-                "selector {test_name:?} pid {pid} termination kill_error={kill_error:?} reap_state=reaped"
-            )
+            format!("selector {test_name:?} pid {pid} termination kill_error={kill_error:?} reap_state=reaped")
         }
         ReapState::Unconfirmed(observe_error) => format!(
             "selector {test_name:?} pid {pid} termination kill_error={kill_error:?} reap_state=unconfirmed observe_error={:?}",
@@ -134,13 +123,9 @@ pub(crate) fn run_bounded_test(test_name: &str, body: impl FnOnce()) {
             "child test selector must match exactly"
         );
         body();
-        let directory =
-            std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory");
-        fs::write(
-            std::path::PathBuf::from(directory).join("completed"),
-            b"completed",
-        )
-        .expect("completion witness should be written after test assertions");
+        let directory = std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory");
+        fs::write(std::path::PathBuf::from(directory).join("completed"), b"completed")
+            .expect("completion witness should be written after test assertions");
         return;
     }
     if let Some(error) = supervise_bounded_test(test_name, Duration::from_secs(15)) {
@@ -149,41 +134,30 @@ pub(crate) fn run_bounded_test(test_name: &str, body: impl FnOnce()) {
 }
 
 pub(crate) fn supervise_bounded_test(test_name: &str, timeout: Duration) -> Option<String> {
-    let evidence_dir =
-        tempfile::tempdir().expect("completion evidence directory should be created");
+    let evidence_dir = tempfile::tempdir().expect("completion evidence directory should be created");
     let diagnostics_path = evidence_dir.path().join("diagnostics");
-    let diagnostics =
-        fs::File::create(&diagnostics_path).expect("diagnostics file should be created");
+    let diagnostics = fs::File::create(&diagnostics_path).expect("diagnostics file should be created");
     let child = Command::new(std::env::current_exe().expect("test executable should be available"))
         .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
         .env(CHILD_MARKER, "1")
         .env(SELECTOR, test_name)
         .env(EVIDENCE_DIR, evidence_dir.path())
         .stdout(Stdio::from(
-            diagnostics
-                .try_clone()
-                .expect("diagnostic handle should clone"),
+            diagnostics.try_clone().expect("diagnostic handle should clone"),
         ))
         .stderr(Stdio::from(diagnostics))
         .spawn();
     let mut child = match child {
         Ok(child) => ChildGuard(child),
         Err(error) => {
-            return Some(format!(
-                "selector {test_name:?} child could not start: {error}"
-            ));
+            return Some(format!("selector {test_name:?} child could not start: {error}"));
         }
     };
     let deadline = Instant::now() + timeout;
     let status = loop {
         if Instant::now() >= deadline {
             let pid = child.0.id();
-            let result = terminate_and_reap_with(
-                child.0.kill(),
-                || child.0.try_wait(),
-                REAP_POLL_INTERVAL,
-                REAP_GRACE,
-            );
+            let result = terminate_and_reap_with(child.0.kill(), || child.0.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
             let reap_message = match result {
                 TerminationResult {
                     kill,
@@ -231,12 +205,10 @@ pub(crate) fn supervise_bounded_test(test_name: &str, timeout: Duration) -> Opti
 fn completion_witness(directory: &std::path::Path) -> io::Result<bool> {
     let entries = fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
     Ok(entries.len() == 2
-        && entries.iter().any(|entry| {
-            entry.file_name() == "completed" && entry.file_type().is_ok_and(|kind| kind.is_file())
-        })
         && entries
             .iter()
-            .any(|entry| entry.file_name() == "diagnostics"))
+            .any(|entry| entry.file_name() == "completed" && entry.file_type().is_ok_and(|kind| kind.is_file()))
+        && entries.iter().any(|entry| entry.file_name() == "diagnostics"))
 }
 
 fn read_diagnostics(path: &std::path::Path) -> String {
@@ -264,8 +236,7 @@ pub(crate) fn run_stalled_child_if_selected(test_name: &str) -> bool {
         Ok(test_name),
         "stalled child selector must match exactly"
     );
-    let directory =
-        std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory");
+    let directory = std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory");
     fs::write(std::path::PathBuf::from(directory).join("ready"), b"ready")
         .expect("readiness witness should be written");
     loop {
@@ -277,17 +248,14 @@ pub(crate) fn supervise_stalled_child(test_name: &str, timeout: Duration) -> Sta
     let evidence_dir = tempfile::tempdir().expect("child evidence directory should be created");
     let ready = evidence_dir.path().join("ready");
     let diagnostics_path = evidence_dir.path().join("diagnostics");
-    let diagnostics =
-        fs::File::create(&diagnostics_path).expect("diagnostics file should be created");
+    let diagnostics = fs::File::create(&diagnostics_path).expect("diagnostics file should be created");
     let child = Command::new(std::env::current_exe().expect("test executable should be available"))
         .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
         .env(STALLED_CHILD, "1")
         .env(SELECTOR, test_name)
         .env(EVIDENCE_DIR, evidence_dir.path())
         .stdout(Stdio::from(
-            diagnostics
-                .try_clone()
-                .expect("diagnostic handle should clone"),
+            diagnostics.try_clone().expect("diagnostic handle should clone"),
         ))
         .stderr(Stdio::from(diagnostics))
         .spawn()
@@ -298,11 +266,7 @@ pub(crate) fn supervise_stalled_child(test_name: &str, timeout: Duration) -> Sta
         if ready.is_file() {
             break;
         }
-        if let Some(status) = child
-            .0
-            .try_wait()
-            .expect("early child exit should be observable")
-        {
+        if let Some(status) = child.0.try_wait().expect("early child exit should be observable") {
             panic!(
                 "stalled child exited before readiness with {status}: {}",
                 read_diagnostics(&diagnostics_path)
@@ -326,12 +290,7 @@ pub(crate) fn supervise_stalled_child(test_name: &str, timeout: Duration) -> Sta
         thread::sleep(Duration::from_millis(5));
     }
     let elapsed = started.elapsed();
-    let result = terminate_and_reap_with(
-        child.0.kill(),
-        || child.0.try_wait(),
-        REAP_POLL_INTERVAL,
-        REAP_GRACE,
-    );
+    let result = terminate_and_reap_with(child.0.kill(), || child.0.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
     let reaped = matches!(result.reap, ReapState::Reaped(_));
     assert!(
         result.kill.is_ok(),

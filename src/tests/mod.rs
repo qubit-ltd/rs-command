@@ -8,6 +8,6 @@
 //! Crate-internal tests for contracts that cannot be observed through the
 //! public API.
 
+pub(crate) mod bounded_test_process;
 mod command_error_reason_tests;
 mod command_error_tests;
-pub(crate) mod bounded_test_process;

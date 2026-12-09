@@ -713,19 +713,16 @@ fn test_concurrent_workers_wait_for_timeout_stop_callback_to_return() {
 
 #[test]
 fn test_fifo_cleanup_reaps_workers_after_early_failure() {
-    support::bounded_test_process::run(
-        "test_fifo_cleanup_reaps_workers_after_early_failure",
-        || {
-            let report = run_fifo_workers(true);
-            assert_eq!(
-                report.first_failure.as_deref(),
-                Some("controlled early assertion failure")
-            );
-            assert!(report.workers_exited, "both workers should be reaped");
-            assert!(report.scheduler_closed, "scheduler admission should be closed");
-            assert_eq!(report.dispatched, Some(vec!['B', 'C']));
-        },
-    );
+    support::bounded_test_process::run("test_fifo_cleanup_reaps_workers_after_early_failure", || {
+        let report = run_fifo_workers(true);
+        assert_eq!(
+            report.first_failure.as_deref(),
+            Some("controlled early assertion failure")
+        );
+        assert!(report.workers_exited, "both workers should be reaped");
+        assert!(report.scheduler_closed, "scheduler admission should be closed");
+        assert_eq!(report.dispatched, Some(vec!['B', 'C']));
+    });
 }
 
 struct FifoCleanupReport {
@@ -814,7 +811,9 @@ fn run_fifo_workers(inject_early_failure: bool) -> FifoCleanupReport {
     } else if callback_entry != Ok(StopReason::Timeout) {
         Some(format!("timeout callback entry observation failed: {callback_entry:?}"))
     } else if !matches!(no_early_dispatch, Err(mpsc::RecvTimeoutError::Timeout)) {
-        Some(format!("worker dispatched before callback returned: {no_early_dispatch:?}"))
+        Some(format!(
+            "worker dispatched before callback returned: {no_early_dispatch:?}"
+        ))
     } else {
         None
     };

@@ -213,18 +213,15 @@ fn completion_evidence_error(directory: &std::path::Path, test_name: &str) -> Op
             ));
         }
     };
-    let completed_count = entries
+    let completed_count = entries.iter().filter(|entry| entry.file_name() == "completed").count();
+    let unexpected_entry = entries
         .iter()
-        .filter(|entry| entry.file_name() == "completed")
-        .count();
-    let unexpected_entry = entries.iter().any(|entry| {
-        entry.file_name() != "completed" && entry.file_name() != DIAGNOSTIC_FILE
-    });
+        .any(|entry| entry.file_name() != "completed" && entry.file_name() != DIAGNOSTIC_FILE);
     if completed_count != 1
         || unexpected_entry
-        || entries.iter().any(|entry| {
-            !entry.file_type().is_ok_and(|file_type| file_type.is_file())
-        })
+        || entries
+            .iter()
+            .any(|entry| !entry.file_type().is_ok_and(|file_type| file_type.is_file()))
     {
         return Some(format!(
             "selector {test_name:?} missing completion evidence or evidence was not unique"

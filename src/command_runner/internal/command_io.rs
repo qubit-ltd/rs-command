@@ -623,12 +623,12 @@ mod tests {
     use super::super::stdin_writer::StdinWriter;
     use super::CommandIo;
     use super::HELPER_CANCELLATION_CONFIRMATION_TIMEOUT;
-    use crate::tests::bounded_test_process::ReleaseGuard;
-    use crate::tests::bounded_test_process::run_bounded_test;
     #[cfg(windows)]
     use super::cancel_and_join_started_helpers;
     use super::finish_helpers_with_wait;
     use crate::CommandCleanupFailure;
+    use crate::tests::bounded_test_process::ReleaseGuard;
+    use crate::tests::bounded_test_process::run_bounded_test;
 
     #[cfg(feature = "async")]
     #[test]
@@ -894,7 +894,8 @@ mod tests {
                 let release_on_drop = Arc::clone(&release);
                 let _release_guard = ReleaseGuard::new(move || release_on_drop.store(true, Ordering::Release));
                 let blocked = blocked_reader(&release, "stdout cancellation failed");
-                let (stderr_cancellation, _stderr_token) = IoCancellation::pair().expect("stderr cancellation should create");
+                let (stderr_cancellation, _stderr_token) =
+                    IoCancellation::pair().expect("stderr cancellation should create");
                 let stderr = completed_reader(stderr_cancellation);
                 let started = Instant::now();
 
@@ -1130,7 +1131,10 @@ mod tests {
         let result = crate::tests::bounded_test_process::supervise_stalled_child(TEST_NAME, Duration::from_millis(150));
 
         assert!(result.timed_out, "stalled child must expire its deadline");
-        assert!(result.elapsed >= Duration::from_millis(150), "deadline starts after readiness");
+        assert!(
+            result.elapsed >= Duration::from_millis(150),
+            "deadline starts after readiness"
+        );
         assert!(result.elapsed < Duration::from_secs(2), "deadline must remain bounded");
         assert!(result.reaped, "stalled child must be terminated and reaped");
     }
