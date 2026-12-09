@@ -156,7 +156,12 @@ fn run_bounded_test_with_config(
             .expect("completion witness should be written after test assertions");
         return None;
     }
-    Some(supervise_bounded_test_inner(test_name, timeout, startup_timeout, stalled_child))
+    Some(supervise_bounded_test_inner(
+        test_name,
+        timeout,
+        startup_timeout,
+        stalled_child,
+    ))
 }
 
 pub(crate) fn supervise_bounded_test(test_name: &str, timeout: Duration) -> Option<String> {
@@ -230,17 +235,15 @@ fn supervise_bounded_test_inner(
                         reaped: false,
                         fallback_exit_observed: fallback_path.is_file(),
                         completed: false,
-                        error: Some(format!("selector {test_name:?} child exit could not be observed: {error}")),
+                        error: Some(format!(
+                            "selector {test_name:?} child exit could not be observed: {error}"
+                        )),
                     };
                 }
             }
             if Instant::now() >= startup_deadline {
-                let result = terminate_and_reap_with(
-                    child.0.kill(),
-                    || child.0.try_wait(),
-                    REAP_POLL_INTERVAL,
-                    REAP_GRACE,
-                );
+                let result =
+                    terminate_and_reap_with(child.0.kill(), || child.0.try_wait(), REAP_POLL_INTERVAL, REAP_GRACE);
                 let reaped = matches!(result.reap, ReapState::Reaped(_));
                 return BoundedTestResult {
                     elapsed: started.elapsed(),
@@ -268,7 +271,10 @@ fn supervise_bounded_test_inner(
                     reap: ReapState::Reaped(status),
                 } => (
                     true,
-                    format!("exit status {status}; kill_error={:?}; reap_state=reaped", kill.err().map(|error| error.to_string())),
+                    format!(
+                        "exit status {status}; kill_error={:?}; reap_state=reaped",
+                        kill.err().map(|error| error.to_string())
+                    ),
                 ),
                 other => (false, termination_error(test_name, pid, other)),
             };
@@ -278,7 +284,9 @@ fn supervise_bounded_test_inner(
                 reaped,
                 fallback_exit_observed: fallback_path.is_file(),
                 completed: completion_witness(evidence_dir.path()).unwrap_or(false),
-                error: Some(format!("selector {test_name:?} exceeded {timeout:?} deadline ({termination_message})")),
+                error: Some(format!(
+                    "selector {test_name:?} exceeded {timeout:?} deadline ({termination_message})"
+                )),
             };
         }
         match child.0.try_wait() {
@@ -315,7 +323,9 @@ fn supervise_bounded_test_inner(
                     reaped: false,
                     fallback_exit_observed: fallback_path.is_file(),
                     completed: false,
-                    error: Some(format!("selector {test_name:?} child exit could not be observed: {error}")),
+                    error: Some(format!(
+                        "selector {test_name:?} child exit could not be observed: {error}"
+                    )),
                 };
             }
         }
@@ -357,16 +367,13 @@ pub(crate) fn run_stalled_child_if_selected(test_name: &str) -> bool {
         Ok(test_name),
         "stalled child selector must match exactly"
     );
-    let directory = std::path::PathBuf::from(
-        std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory"),
-    );
-    fs::write(directory.join("ready"), b"ready")
-        .expect("readiness witness should be written");
+    let directory =
+        std::path::PathBuf::from(std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory"));
+    fs::write(directory.join("ready"), b"ready").expect("readiness witness should be written");
     let fallback = std::env::var_os(STALL_FALLBACK).is_some();
     if fallback {
         thread::sleep(STALL_FALLBACK_TIMEOUT);
-        fs::write(directory.join("fallback"), b"fallback")
-            .expect("fallback exit witness should be written");
+        fs::write(directory.join("fallback"), b"fallback").expect("fallback exit witness should be written");
         std::process::exit(86);
     }
     false

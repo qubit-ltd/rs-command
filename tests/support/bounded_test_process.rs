@@ -95,12 +95,7 @@ pub(crate) fn run(test_name: &str, child: impl FnOnce()) {
     assert!(error.is_none(), "bounded test subprocess failed: {error:?}");
 }
 
-pub(crate) fn run_with_timeout(
-    test_name: &str,
-    timeout: Duration,
-    expected_diagnostic: &str,
-    child: impl FnOnce(),
-) {
+pub(crate) fn run_with_timeout(test_name: &str, timeout: Duration, expected_diagnostic: &str, child: impl FnOnce()) {
     if std::env::var_os(CHILD_MARKER).is_some() {
         child();
         write_completion_evidence();
@@ -136,7 +131,14 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
             .env(READY_MARKER, ready_path);
     }
     let mut process = command.spawn().expect("bounded test subprocess should start");
-    if hang && let Some(error) = wait_until_ready(test_name, &mut process, evidence_dir.path().join("ready"), Duration::from_secs(2)) {
+    if hang
+        && let Some(error) = wait_until_ready(
+            test_name,
+            &mut process,
+            evidence_dir.path().join("ready"),
+            Duration::from_secs(2),
+        )
+    {
         return Some(error);
     }
     let Some(status) = wait_for_exit(&mut process, timeout) else {
@@ -187,7 +189,12 @@ fn read_diagnostic_fragment(path: &std::path::Path) -> Option<String> {
     Some(diagnostic)
 }
 
-fn wait_until_ready(test_name: &str, process: &mut Child, ready_path: std::path::PathBuf, timeout: Duration) -> Option<String> {
+fn wait_until_ready(
+    test_name: &str,
+    process: &mut Child,
+    ready_path: std::path::PathBuf,
+    timeout: Duration,
+) -> Option<String> {
     let deadline = Instant::now() + timeout;
     loop {
         if ready_path.is_file() {
