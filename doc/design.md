@@ -199,8 +199,9 @@ descendant to close an inherited pipe. On Windows, synchronous operations are in
 `CancelSynchronousIo`. Before issuing any helper cancellation request, the
 runner establishes one shared 100 ms confirmation deadline. It issues all
 cancellation requests first, then finishes stdout, stderr, and stdin in that
-order. A successful request confirms only that the request was made; the runner
-still joins that helper, and the join is not limited by the deadline. After a
+order. A successful cancellation request confirms only that the request
+succeeded; it does not establish that the helper has stopped. The runner still
+joins that helper, and the join is not limited by the deadline. After a
 failed request, the runner uses the shared deadline to confirm that helper has
 finished. If completion is still unconfirmed when the deadline expires, the
 runner skips that helper's join, retains its typed

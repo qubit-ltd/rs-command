@@ -136,7 +136,7 @@ spawn 时间不计入。超时、取消和总输出预算监控都使用基于 t
 Unix reader 和 stdin writer 使用非阻塞操作及唤醒通道，因此不会等待逃逸的后代关闭继承
 的管道。Windows 使用 `CancelSynchronousIo` 中断同步操作。runner 会在发出任何 helper 取消请求前
 统一设定一个共享的 100 ms 确认截止时间；它先发出全部取消请求，再按 stdout、stderr、stdin
-的顺序收尾。取消成功只确认请求已发出，并不能证明 helper 已停止；runner 仍会 join 该 helper，
+的顺序收尾。取消请求成功只表示取消请求本身成功，并不能证明 helper 已停止；runner 仍会 join 该 helper，
 且该 join 不受截止时间限制。取消请求失败后，runner 使用共享截止时间确认对应 helper 是否结束；
 若到期仍未确认结束，runner 会跳过该 helper 的 join，保留其类型化的
 `StdoutCancellation`、`StderrCancellation` 或 `StdinCancellation` 清理失败，并继续处理其余 helper。
