@@ -2479,7 +2479,10 @@ mod retry_wait_tests {
 
 #[cfg(test)]
 mod worker_start_tests {
+    use std::fs;
+    use std::process::Child;
     use std::process::Command as ProcessCommand;
+    use std::process::ExitStatus;
     use std::process::Stdio;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -2660,32 +2663,79 @@ mod worker_start_tests {
 
     static PANIC_HOOK_LOCK: Mutex<()> = Mutex::new(());
 
-    fn run_bounded_test(test_name: &str, body: impl FnOnce()) {
-        const CHILD_MARKER: &str = "QUBIT_COMMAND_WORKER_RECOVERY_CHILD";
-        if std::env::var_os(CHILD_MARKER).is_some() {
-            body();
-            return;
-        }
+    const CHILD_MARKER: &str = "QUBIT_COMMAND_WORKER_RECOVERY_CHILD";
+    const EVIDENCE_DIR: &str = "QUBIT_COMMAND_WORKER_RECOVERY_EVIDENCE_DIR";
+
+    fn supervise_bounded_test(test_name: &str, timeout: Duration) -> Option<String> {
+        let evidence_dir = tempfile::tempdir().expect("completion evidence directory should be created");
         let mut child = ProcessCommand::new(std::env::current_exe().expect("test executable should be available"))
             .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
             .env(CHILD_MARKER, "1")
+            .env(EVIDENCE_DIR, evidence_dir.path())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("worker recovery subprocess should start");
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
+        let deadline = Instant::now() + timeout;
+        let status = loop {
             if let Some(status) = child.try_wait().expect("child exit should be observable") {
-                assert!(status.success(), "worker recovery subprocess failed: {status}");
-                return;
+                break Some(status);
             }
             if Instant::now() >= deadline {
-                child.kill().expect("timed out worker subprocess should be killed");
-                child.wait().expect("timed out worker subprocess should be reaped");
-                panic!("worker recovery subprocess exceeded 15 second deadline");
+                let status = kill_and_reap(&mut child);
+                return Some(format!("selector {test_name:?} exceeded {timeout:?} deadline (exit status {status})"));
             }
             thread::sleep(Duration::from_millis(10));
+        };
+        let status = status.expect("child status should be observed");
+        if !status.success() {
+            return Some(format!("selector {test_name:?} child exited with {status}"));
         }
+        let entries = match fs::read_dir(evidence_dir.path()) {
+            Ok(entries) => match entries.collect::<Result<Vec<_>, _>>() {
+                Ok(entries) => entries,
+                Err(error) => return Some(format!("selector {test_name:?} evidence could not be read: {error}")),
+            },
+            Err(error) => return Some(format!("selector {test_name:?} evidence directory could not be read: {error}")),
+        };
+        if entries.len() != 1
+            || entries[0].file_name() != "completed"
+            || !entries[0].file_type().is_ok_and(|file_type| file_type.is_file())
+        {
+            return Some(format!("selector {test_name:?} missing completion evidence or evidence was not unique"));
+        }
+        None
+    }
+
+    fn kill_and_reap(child: &mut Child) -> ExitStatus {
+        let _ = child.kill();
+        child.wait().expect("terminated child should be reaped")
+    }
+
+    #[test]
+    fn test_worker_monitor_rejects_missing_completion_evidence() {
+        let error = supervise_bounded_test(
+            "execution::executor::worker_start_tests::selector_that_does_not_exist",
+            Duration::from_secs(15),
+        );
+        assert!(
+            error
+                .as_ref()
+                .is_some_and(|reason| reason.contains("missing completion evidence")),
+            "monitor should report missing completion evidence, got {error:?}"
+        );
+    }
+
+    fn run_bounded_test(test_name: &str, body: impl FnOnce()) {
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            body();
+            let directory = std::env::var_os(EVIDENCE_DIR).expect("parent should provide evidence directory");
+            fs::write(std::path::PathBuf::from(directory).join("completed"), b"completed")
+                .expect("completion evidence should be written");
+            return;
+        }
+        let error = supervise_bounded_test(test_name, Duration::from_secs(15));
+        assert!(error.is_none(), "worker recovery subprocess failed: {error:?}");
     }
 }
 
