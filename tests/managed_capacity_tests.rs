@@ -707,14 +707,14 @@ fn test_wait_next_requests_timeout_then_dispatches_completion_when_slot_opens() 
 fn test_concurrent_workers_wait_for_timeout_stop_callback_to_return() {
     support::bounded_test_process::run(
         "test_concurrent_workers_wait_for_timeout_stop_callback_to_return",
-        || assert_fifo_cleanup_succeeded(run_fifo_workers(false)),
+        || assert_fifo_cleanup_succeeded(run_fifo_workers(false, false)),
     );
 }
 
 #[test]
 fn test_fifo_cleanup_reaps_workers_after_early_failure() {
     support::bounded_test_process::run("test_fifo_cleanup_reaps_workers_after_early_failure", || {
-        let report = run_fifo_workers(true);
+        let report = run_fifo_workers(true, false);
         assert_eq!(
             report.first_failure.as_deref(),
             Some("controlled early assertion failure")
@@ -723,6 +723,22 @@ fn test_fifo_cleanup_reaps_workers_after_early_failure() {
         assert!(report.scheduler_closed, "scheduler admission should be closed");
         assert_eq!(report.dispatched, Some(vec!['B', 'C']));
     });
+}
+
+#[test]
+fn test_fifo_supervisor_preserves_first_failure_during_cleanup_timeout() {
+    support::bounded_test_process::run_with_timeout(
+        "test_fifo_supervisor_preserves_first_failure_during_cleanup_timeout",
+        Duration::from_millis(200),
+        "controlled early assertion failure",
+        || {
+            let report = run_fifo_workers(true, true);
+            assert_eq!(
+                report.first_failure.as_deref(),
+                Some("controlled early assertion failure")
+            );
+        },
+    );
 }
 
 struct FifoCleanupReport {
@@ -752,7 +768,7 @@ impl Drop for FifoCleanupGuard {
     }
 }
 
-fn run_fifo_workers(inject_early_failure: bool) -> FifoCleanupReport {
+fn run_fifo_workers(inject_early_failure: bool, stall_cleanup: bool) -> FifoCleanupReport {
     let s = BoundedScheduler::new(config(2, 3, 2, 8)).unwrap();
     let active_a = s.try_reserve(0).unwrap();
     let active_b = s.try_reserve(0).unwrap();
@@ -821,6 +837,32 @@ fn run_fifo_workers(inject_early_failure: bool) -> FifoCleanupReport {
         first_failure = Some("controlled early assertion failure".to_owned());
     }
 
+    let diagnostic_recorded = first_failure.is_some();
+    if let Some(diagnostic) = &first_failure {
+        support::bounded_test_process::record_diagnostic(diagnostic);
+    }
+
+    if stall_cleanup {
+        support::bounded_test_process::write_ready_evidence();
+        let fallback_gate = Arc::clone(&gate);
+        let fallback_scheduler = s.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(800));
+            let (released, changed) = &*fallback_gate;
+            *released.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            changed.notify_all();
+            fallback_scheduler.close_admission();
+        });
+        let first_join = first.join();
+        let second_join = second.join();
+        return FifoCleanupReport {
+            first_failure,
+            dispatched: None,
+            workers_exited: first_join.is_ok() && second_join.is_ok(),
+            scheduler_closed: matches!(s.try_reserve(0), Err(CapacityFailure::Closed)),
+        };
+    }
+
     guard.cleanup();
     let first_dispatch = run_rx.recv_timeout(Duration::from_secs(1));
     let second_dispatch = run_rx.recv_timeout(Duration::from_secs(1));
@@ -848,7 +890,7 @@ fn run_fifo_workers(inject_early_failure: bool) -> FifoCleanupReport {
         first_failure = Some("scheduler admission remained open after cleanup".to_owned());
     }
 
-    if let Some(diagnostic) = &first_failure {
+    if !diagnostic_recorded && let Some(diagnostic) = &first_failure {
         support::bounded_test_process::record_diagnostic(diagnostic);
     }
 
