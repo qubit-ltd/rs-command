@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::io;
+use std::io::Read;
 use std::process::Child;
 use std::process::Command;
 use std::process::ExitStatus;
@@ -19,6 +20,7 @@ use std::time::Instant;
 const CHILD_MARKER: &str = "QUBIT_COMMAND_BOUNDED_TEST_CHILD";
 const EVIDENCE_DIR: &str = "QUBIT_COMMAND_BOUNDED_TEST_EVIDENCE_DIR";
 const DIAGNOSTIC_FILE: &str = "diagnostic";
+const MAX_DIAGNOSTIC_BYTES: u64 = 4096;
 const READY_MARKER: &str = "QUBIT_COMMAND_BOUNDED_TEST_READY_MARKER";
 const REAP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const REAP_GRACE: Duration = Duration::from_secs(1);
@@ -130,13 +132,25 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
         });
     };
     if !status.success() {
-        let diagnostic = fs::read_to_string(evidence_dir.path().join(DIAGNOSTIC_FILE))
-            .ok()
+        let diagnostic = read_diagnostic_fragment(&evidence_dir.path().join(DIAGNOSTIC_FILE))
             .map(|diagnostic| format!("; diagnostic={diagnostic:?}"))
             .unwrap_or_default();
         return Some(format!("selector {test_name:?} child exited with {status}{diagnostic}"));
     }
     completion_evidence_error(evidence_dir.path(), test_name)
+}
+
+fn read_diagnostic_fragment(path: &std::path::Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let truncated = file.metadata().ok()?.len() > MAX_DIAGNOSTIC_BYTES;
+    let mut bytes = Vec::new();
+    file.take(MAX_DIAGNOSTIC_BYTES).read_to_end(&mut bytes).ok()?;
+
+    let mut diagnostic = String::from_utf8_lossy(&bytes).into_owned();
+    if truncated {
+        diagnostic.push_str("...[truncated after 4096 bytes]");
+    }
+    Some(diagnostic)
 }
 
 fn wait_until_ready(test_name: &str, process: &mut Child, ready_path: std::path::PathBuf) -> Option<String> {
