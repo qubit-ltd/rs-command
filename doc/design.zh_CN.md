@@ -265,7 +265,7 @@ settlement；`RecoveryRequired` settlement 表示仍有待恢复的效果。
 | owned stdin/stdout/stderr 文件 | Resource input 交给 `PreparedFiles`，再交给 runner I/O 状态 | 正常结束时关闭；准备失败时保留以供恢复；文件提交可能已改变输出内容 |
 | Reservation owner 与 lease | Reservation owner 为 runner/恢复清理保留 lease | scheduler 记录在 owner 与最后一个 lease 都释放后移除；仅释放操作 owner 时 lease 可能仍有效 |
 | Session 端点 | 提交上下文保持端点存活，`SessionBridge` 将 channel 接到进程 worker | 调用方关闭 stdin writer 以发送 EOF；stdout/stderr 并发 drain；执行和保留的 owner 释放 bridge 与 keepalive 后端点才结算 |
-| Reaper 与 recovery handle | Runner 将不确定的子进程/helper 清理交给 reaper；队列满时保留 owner 并退避重试，断连时尝试一次替换服务 | 首次启动失败或替换服务仍不可用时，由当前有界执行 worker 持有 owner 并执行本地清理。backend 可先发布已选定的 outcome，再完成本地清理，因此 settlement 可能仍 pending。实际清理完成后才发布 release；lease 会保留到上游 settlement 完成 |
+| Reaper 与 recovery handle | Runner 将不确定的子进程/helper 清理交给 reaper；队列满时保留 owner 并退避重试，断连时尝试一次替换服务 | 首次启动失败或替换服务仍不可用时，observer 返回本地清理 owner。backend 在发布已选定的 outcome 前取出该 owner，随后由 `finish_backend_tail` 在当前有界 domain worker 上执行本地清理。outcome 可能先于清理完成，因此 settlement 仍可能 pending。实际清理完成后才发布 release；lease 会保留到上游 settlement 完成。executor recovery 接纳的 owner 由独立 recovery worker 推进；若 recovery storage 拒绝交接，owner 会返回 domain worker 执行本地 fallback |
 
 Session stdout/stderr 队列仍各自限制为 64 KiB。aggregate session 预算超限前，生产者等待队列容量，只按实际发布的字节推进。两个流共用一个预算；观察到恰好 `N` 字节仍有效，首次观察到第 `N + 1` 字节才标记输出不完整并触发终止。显式丢弃端点、停止写入或读端消失时，可以排空但不发布后续字节。最后一个外部 `CommandExecutor` handle 持有私有 scheduler 生命周期令牌：释放它会关闭接纳并唤醒空闲 worker，已接纳任务和 lease 仍按原有结算路径完成。后台排空不证明清理完成；需要完成证据时仍应继续观察 shutdown 与 settlement。
 
@@ -301,7 +301,7 @@ resource-backed 路径身份冲突统一使用公开的 `FilePreparationFailed` 
 
 按顺序读取恢复证据：先检查 manager 总 `SettlementReport` 的 `status`、`effects`、`effect_overflow`、恢复计数和截断标记，再查看存在时 `external_settlement` 中对应的状态、effects、计数、溢出和截断信息。看完两份报告后，再单独检查 manager 总报告的 `recoveries`，只处理本 managed command 流程实际提供的 handle。adapter 可能已经执行恢复逻辑：`external_settlement.recovery_count` 大于零，但外部报告和 manager 总报告的 `recoveries` 数组都为空，因此应用没有可重试的 handle。不能根据 handle 数组为空推断资源已清理；应结合两份报告中的释放与 effect 证据，决定何时删除暂存文件。
 
-进程 reaper 使用四个 worker 和有界共享队列。正常情况下，reaper 接纳 owner 并在实际清理完成后释放。队列满时会退避后重试交接，不会被视为服务断连。首次启动失败，或运行中断连且仅有的一次替换尝试仍失败时，observer 会保留本地清理 owner。backend 先发布已选定的 outcome，再由当前有界执行 worker 取出 owner 并执行本地清理；因此 outcome 可先于本地清理完成，settlement 仍可能 pending。已经被 executor recovery 接纳的 owner 也由同一个有界 worker 负责服务恢复和本地 fallback。操作系统清理尚未完成时，这个 worker 可能继续等待。真实清理完成后才发布 release。lease 会保留到上游 settlement 完成。服务正常时，executor recovery 仍以有界轮转步骤推进 owner，避免单个 pending owner 阻塞其他可推进任务。
+进程 reaper 使用四个 worker 和有界共享队列。正常情况下，reaper 接纳 owner 并在实际清理完成后释放。队列满时会退避后重试交接，不会被视为服务断连。首次启动失败，或运行中断连且仅有的一次替换尝试仍失败时，observer 会保留本地清理 owner。runner 返回后，backend 先通过 `take_local_cleanup_owner` 取出该 owner，再发布已选定的 outcome，随后调用 `finish_backend_tail`，由当前有界 domain worker 执行本地清理。因此 outcome 可先于本地清理完成，settlement 仍可能 pending。成功交给 executor recovery 的 owner 由独立的有界 recovery worker 推进；若 recovery storage 拒绝交接，owner 会返回 domain worker，由其在 outcome 发布后执行本地 fallback。负责清理的 worker 可能在等待操作系统完成实际清理时持续占用。只有真实清理完成后才发布 release。lease 会保留到上游 settlement 完成。服务正常时，executor recovery 以有界轮转步骤推进已接纳的 owner，避免单个 pending owner 阻塞其他可推进任务。
 
 受管文件处理分两阶段校验：先在资源登记前拒绝互斥配置，再在 commit 阶段比较最终打开句柄的实际身份。身份冲突会在截断和启动进程前拒绝。resource-backed 路径预检与最终句柄冲突统一映射为 `FilePreparationFailed(Validation, direction, InvalidInput)`：stdin/stdout 使用 `Stdout`，stdin/stderr 和 stdout/stderr 使用 `Stderr`。legacy 与普通路径型 managed 保留原专用冲突分类。owned stdin 与命令文件或字节 stdin 互斥，调用方需选定一种来源；session stdin 仍与文件 stdin 互斥，但保留字节前缀输入。tee 最终路径可能在后续错误前已经创建；若较早 sink 已截断，后续失败不会回滚。
 
