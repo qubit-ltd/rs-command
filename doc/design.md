@@ -377,7 +377,7 @@ settled. `CommandOperation` callers observe settlement separately; a
 | Owned stdin/stdout/stderr files | Resource input to `PreparedFiles`, then runner I/O state | Normal finalization closes them; preparation failure retains them for recovery; file commit may already have changed output contents |
 | Reservation owner and lease | Reservation owner retains a lease for runner/recovery cleanup | Accounting is released only when the scheduler record is removed after the final lease; releasing the operation owner alone may leave a lease active |
 | Session endpoints | Submission context keeps endpoints alive while `SessionBridge` connects channels to process workers | Caller closes the stdin writer to signal EOF; stdout/stderr are drained concurrently; endpoints settle when execution and retained owners release the bridge and keepalive |
-| Reaper and recovery handle | Runner transfers uncertain child/helper cleanup to reaper. A full queue keeps the owner for backoff and retry; a disconnected pool gets one replacement attempt | First startup failure or failed replacement retains the owner for local cleanup on the current bounded execution worker. The backend may publish the selected outcome before that cleanup finishes, so settlement can remain pending. Release follows actual cleanup; the lease remains held until upstream settlement completes |
+| Reaper and recovery handle | Runner transfers uncertain child/helper cleanup to reaper. A full queue keeps the owner for backoff and retry; a disconnected pool gets one replacement attempt | On first startup failure or failed replacement, the observer returns a local cleanup owner. The backend takes it before publishing the selected outcome, then `finish_backend_tail` runs local cleanup on the current bounded domain worker. Outcome can precede cleanup completion, so settlement can remain pending. Release follows actual cleanup; the lease remains held until upstream settlement completes. An owner accepted by executor recovery is advanced by its independent recovery worker; if recovery storage rejects the handoff, the owner returns to the domain worker for local fallback |
 
 Each session stdout/stderr queue remains bounded to 64 KiB. Before the aggregate
 session budget is exceeded, producers wait for queue capacity and advance only
@@ -443,17 +443,20 @@ The process reaper has four workers and a bounded shared queue. In normal
 operation it accepts cleanup owners and releases them after cleanup completes. A
 full queue uses backoff before retrying handoff; it does not count as a disconnect.
 If the first startup attempt fails, or a disconnected pool remains unavailable
-after its one replacement attempt, the observer retains the local cleanup owner.
-The backend publishes the selected outcome before the current bounded execution
-worker takes that owner for local cleanup, so the outcome may be visible while
-cleanup is still running and settlement can remain pending. Owners already
-accepted by executor recovery use that same bounded worker for service recovery
-and local fallback. Cleanup can keep that worker busy while the operating system
-finishes real cleanup. Release is published only after cleanup completes. The
-retained lease stays alive until upstream settlement completes. Executor
-recovery advances accepted owners in bounded round-robin steps during normal
-service operation, so one pending owner does not prevent other ready owners
-from progressing.
+after its one replacement attempt, the observer retains a local cleanup owner.
+After the runner returns, the backend takes that owner with
+`take_local_cleanup_owner`, publishes the selected outcome, and then calls
+`finish_backend_tail`, which runs local cleanup on the current bounded domain
+worker. The outcome can therefore be visible while local cleanup is still
+running and settlement remains pending. A successful handoff to executor
+recovery is advanced by its independent bounded recovery worker. If recovery
+storage rejects the handoff, it returns the owner to the domain worker, which
+performs local fallback after the outcome has been published. Cleanup can keep
+the responsible worker busy while the operating system finishes real cleanup.
+Release is published only after actual cleanup completes. The retained lease
+stays alive until upstream settlement completes. During normal service,
+executor recovery advances accepted owners in bounded round-robin steps, so one
+pending owner does not prevent other ready owners from progressing.
 
 Managed file handling has two validation points: reject incompatible input configuration before resource registration, then compare the identities of the final opened handles at commit. Identity conflicts are rejected before truncation and process spawn. Owned stdin is exclusive with command file or byte stdin; callers choose one source. Session stdin remains exclusive with file stdin while byte-prefix input remains supported. Final tee paths may have been created before a later error, and truncation of an earlier sink is not rolled back if a later step fails.
 
