@@ -2480,9 +2480,8 @@ mod retry_wait_tests {
 #[cfg(test)]
 mod worker_start_tests {
     use std::fs;
-    use std::process::Child;
+    use std::io;
     use std::process::Command as ProcessCommand;
-    use std::process::ExitStatus;
     use std::process::Stdio;
     use std::sync::Arc;
     use std::sync::Mutex;
@@ -2665,6 +2664,64 @@ mod worker_start_tests {
 
     const CHILD_MARKER: &str = "QUBIT_COMMAND_WORKER_RECOVERY_CHILD";
     const EVIDENCE_DIR: &str = "QUBIT_COMMAND_WORKER_RECOVERY_EVIDENCE_DIR";
+    const REAP_POLL_INTERVAL: Duration = Duration::from_millis(10);
+    const REAP_GRACE: Duration = Duration::from_secs(1);
+
+    enum ReapState<T> {
+        Reaped(T),
+        Unconfirmed(Option<io::Error>),
+    }
+
+    struct TerminationResult<T> {
+        kill: io::Result<()>,
+        reap: ReapState<T>,
+    }
+
+    fn terminate_and_reap_with<T>(
+        kill: io::Result<()>,
+        mut observe: impl FnMut() -> io::Result<Option<T>>,
+        poll_interval: Duration,
+        grace: Duration,
+    ) -> TerminationResult<T> {
+        let deadline = Instant::now() + grace;
+        loop {
+            match observe() {
+                Ok(Some(status)) => {
+                    return TerminationResult {
+                        kill,
+                        reap: ReapState::Reaped(status),
+                    };
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    return TerminationResult {
+                        kill,
+                        reap: ReapState::Unconfirmed(Some(error)),
+                    };
+                }
+            }
+            if Instant::now() >= deadline {
+                return TerminationResult {
+                    kill,
+                    reap: ReapState::Unconfirmed(None),
+                };
+            }
+            thread::sleep(poll_interval.min(deadline.saturating_duration_since(Instant::now())));
+        }
+    }
+
+    fn termination_error<T>(test_name: &str, pid: u32, result: TerminationResult<T>) -> String {
+        let kill_error = result.kill.err().map(|error| error.to_string());
+        match result.reap {
+            ReapState::Reaped(_) => format!(
+                "selector {test_name:?} pid {pid} termination kill_error={kill_error:?} reap_state=reaped"
+            ),
+            ReapState::Unconfirmed(observe_error) => format!(
+                "selector {test_name:?} pid {pid} termination kill_error={kill_error:?} reap_state=unconfirmed observe_error={:?}",
+                observe_error.map(|error| error.to_string())
+            ),
+        }
+    }
 
     fn supervise_bounded_test(test_name: &str, timeout: Duration) -> Option<String> {
         let evidence_dir = tempfile::tempdir().expect("completion evidence directory should be created");
@@ -2682,10 +2739,21 @@ mod worker_start_tests {
                 break Some(status);
             }
             if Instant::now() >= deadline {
-                let status = kill_and_reap(&mut child);
-                return Some(format!(
-                    "selector {test_name:?} exceeded {timeout:?} deadline (exit status {status})"
-                ));
+                let pid = child.id();
+                let kill = child.kill();
+                let result = terminate_and_reap_with(
+                    kill,
+                    || child.try_wait(),
+                    REAP_POLL_INTERVAL,
+                    REAP_GRACE,
+                );
+                return Some(match result {
+                    TerminationResult { kill, reap: ReapState::Reaped(status) } => format!(
+                        "selector {test_name:?} pid {pid} exceeded {timeout:?} deadline (exit status {status}; kill_error={:?}; reap_state=reaped)",
+                        kill.err().map(|error| error.to_string())
+                    ),
+                    other => termination_error(test_name, pid, other),
+                });
             }
             thread::sleep(Duration::from_millis(10));
         };
@@ -2715,9 +2783,63 @@ mod worker_start_tests {
         None
     }
 
-    fn kill_and_reap(child: &mut Child) -> ExitStatus {
-        let _ = child.kill();
-        child.wait().expect("terminated child should be reaped")
+    #[test]
+    fn test_terminate_and_reap_reports_kill_and_observation_states() {
+        use std::collections::VecDeque;
+
+        fn sequence<T: Copy>(
+            values: impl IntoIterator<Item = io::Result<Option<T>>>,
+        ) -> impl FnMut() -> io::Result<Option<T>> {
+            let mut values = VecDeque::from_iter(values);
+            move || {
+                values
+                    .pop_front()
+                    .expect("observation sequence should be available")
+            }
+        }
+
+        let rejected_alive = terminate_and_reap_with(
+            Err(io::Error::other("kill rejected")),
+            sequence::<u8>([Ok(None)]),
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        assert!(rejected_alive.kill.is_err());
+        assert!(matches!(rejected_alive.reap, ReapState::Unconfirmed(None)));
+
+        let rejected_then_exited = terminate_and_reap_with(
+            Err(io::Error::other("kill rejected")),
+            sequence([Ok(None), Ok(Some(7))]),
+            Duration::ZERO,
+            Duration::from_secs(1),
+        );
+        assert!(rejected_then_exited.kill.is_err());
+        assert!(matches!(rejected_then_exited.reap, ReapState::Reaped(7)));
+
+        let killed_and_reaped = terminate_and_reap_with(
+            Ok(()), sequence([Ok(Some(8))]), Duration::ZERO, Duration::ZERO,
+        );
+        assert!(killed_and_reaped.kill.is_ok());
+        assert!(matches!(killed_and_reaped.reap, ReapState::Reaped(8)));
+
+        let killed_unobserved = terminate_and_reap_with(
+            Ok(()), sequence::<u8>([Ok(None)]), Duration::ZERO, Duration::ZERO,
+        );
+        assert!(killed_unobserved.kill.is_ok());
+        assert!(matches!(killed_unobserved.reap, ReapState::Unconfirmed(None)));
+
+        let observation_failed = terminate_and_reap_with::<u8>(
+            Err(io::Error::other("kill rejected")),
+            || Err(io::Error::other("observation failed")),
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let diagnostic = termination_error("controlled_selector", 42, observation_failed);
+        assert!(diagnostic.contains("selector \"controlled_selector\""));
+        assert!(diagnostic.contains("pid 42"));
+        assert!(diagnostic.contains("kill rejected"));
+        assert!(diagnostic.contains("observation failed"));
+        assert!(diagnostic.contains("reap_state=unconfirmed"));
     }
 
     #[test]
