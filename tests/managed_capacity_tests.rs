@@ -705,6 +705,57 @@ fn test_wait_next_requests_timeout_then_dispatches_completion_when_slot_opens() 
 
 #[test]
 fn test_concurrent_workers_wait_for_timeout_stop_callback_to_return() {
+    support::bounded_test_process::run(
+        "test_concurrent_workers_wait_for_timeout_stop_callback_to_return",
+        || assert_fifo_cleanup_succeeded(run_fifo_workers(false)),
+    );
+}
+
+#[test]
+fn test_fifo_cleanup_reaps_workers_after_early_failure() {
+    support::bounded_test_process::run(
+        "test_fifo_cleanup_reaps_workers_after_early_failure",
+        || {
+            let report = run_fifo_workers(true);
+            assert_eq!(
+                report.first_failure.as_deref(),
+                Some("controlled early assertion failure")
+            );
+            assert!(report.workers_exited, "both workers should be reaped");
+            assert!(report.scheduler_closed, "scheduler admission should be closed");
+            assert_eq!(report.dispatched, Some(vec!['B', 'C']));
+        },
+    );
+}
+
+struct FifoCleanupReport {
+    first_failure: Option<String>,
+    dispatched: Option<Vec<char>>,
+    workers_exited: bool,
+    scheduler_closed: bool,
+}
+
+struct FifoCleanupGuard {
+    scheduler: BoundedScheduler,
+    gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl FifoCleanupGuard {
+    fn cleanup(&self) {
+        let (released, changed) = &*self.gate;
+        *released.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        changed.notify_all();
+        self.scheduler.close_admission();
+    }
+}
+
+impl Drop for FifoCleanupGuard {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+fn run_fifo_workers(inject_early_failure: bool) -> FifoCleanupReport {
     let s = BoundedScheduler::new(config(2, 3, 2, 8)).unwrap();
     let active_a = s.try_reserve(0).unwrap();
     let active_b = s.try_reserve(0).unwrap();
@@ -732,39 +783,89 @@ fn test_concurrent_workers_wait_for_timeout_stop_callback_to_return() {
     s.enqueue(job(move |_| run_b.send('B').unwrap()), later).unwrap();
     s.enqueue(job(move |_| run_tx.send('C').unwrap()), last).unwrap();
 
+    let guard = FifoCleanupGuard {
+        scheduler: s.clone(),
+        gate: Arc::clone(&gate),
+    };
     let (started_tx, started_rx) = mpsc::channel();
-    let worker = |scheduler: BoundedScheduler, started: Option<mpsc::Sender<()>>| {
+    let worker = |scheduler: BoundedScheduler, started: mpsc::Sender<()>| {
         std::thread::spawn(move || {
-            if let Some(started) = started {
-                started.send(()).unwrap();
-            }
+            started.send(()).unwrap();
             while let Some((job, permit)) = scheduler.wait_next() {
                 (job.run)(permit);
             }
         })
     };
-    let first = worker(s.clone(), None);
+    let first = worker(s.clone(), started_tx.clone());
     clock.advance_to(10);
-    assert_eq!(
-        stop_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
-        StopReason::Timeout
-    );
     drop(active_a);
     drop(active_b);
-    let second = worker(s.clone(), Some(started_tx));
-    started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-    assert!(run_rx.recv_timeout(Duration::from_millis(30)).is_err());
-    s.close_admission();
+    let second = worker(s.clone(), started_tx);
 
-    let (released, changed) = &*gate;
-    *released.lock().unwrap() = true;
-    changed.notify_all();
-    let mut ran = vec![run_rx.recv_timeout(Duration::from_secs(1)).unwrap()];
-    ran.push(run_rx.recv_timeout(Duration::from_secs(1)).unwrap());
-    ran.sort_unstable();
-    assert_eq!(ran, vec!['B', 'C']);
-    first.join().unwrap();
-    second.join().unwrap();
+    let first_started = started_rx.recv_timeout(Duration::from_secs(1));
+    let second_started = started_rx.recv_timeout(Duration::from_secs(1));
+    let callback_entry = stop_rx.recv_timeout(Duration::from_secs(1));
+    let no_early_dispatch = run_rx.recv_timeout(Duration::from_millis(30));
+
+    let mut first_failure = if first_started.is_err() {
+        Some("first worker did not report startup".to_owned())
+    } else if second_started.is_err() {
+        Some("second worker did not report startup".to_owned())
+    } else if callback_entry != Ok(StopReason::Timeout) {
+        Some(format!("timeout callback entry observation failed: {callback_entry:?}"))
+    } else if !matches!(no_early_dispatch, Err(mpsc::RecvTimeoutError::Timeout)) {
+        Some(format!("worker dispatched before callback returned: {no_early_dispatch:?}"))
+    } else {
+        None
+    };
+    if inject_early_failure && first_failure.is_none() {
+        first_failure = Some("controlled early assertion failure".to_owned());
+    }
+
+    guard.cleanup();
+    let first_dispatch = run_rx.recv_timeout(Duration::from_secs(1));
+    let second_dispatch = run_rx.recv_timeout(Duration::from_secs(1));
+    let dispatched = if let (Ok(first), Ok(second)) = (first_dispatch, second_dispatch) {
+        let mut dispatched = vec![first, second];
+        dispatched.sort_unstable();
+        Some(dispatched)
+    } else {
+        if first_failure.is_none() {
+            first_failure = Some(format!(
+                "workers did not dispatch both queued jobs after cleanup: {first_dispatch:?}, {second_dispatch:?}"
+            ));
+        }
+        None
+    };
+
+    let first_join = first.join();
+    let second_join = second.join();
+    let workers_exited = first_join.is_ok() && second_join.is_ok();
+    if !workers_exited && first_failure.is_none() {
+        first_failure = Some("a worker panicked before it could be reaped".to_owned());
+    }
+    let scheduler_closed = matches!(s.try_reserve(0), Err(CapacityFailure::Closed));
+    if !scheduler_closed && first_failure.is_none() {
+        first_failure = Some("scheduler admission remained open after cleanup".to_owned());
+    }
+
+    if let Some(diagnostic) = &first_failure {
+        support::bounded_test_process::record_diagnostic(diagnostic);
+    }
+
+    FifoCleanupReport {
+        first_failure,
+        dispatched,
+        workers_exited,
+        scheduler_closed,
+    }
+}
+
+fn assert_fifo_cleanup_succeeded(report: FifoCleanupReport) {
+    assert_eq!(report.first_failure, None, "FIFO worker observation failed");
+    assert_eq!(report.dispatched, Some(vec!['B', 'C']));
+    assert!(report.workers_exited, "both workers should be reaped");
+    assert!(report.scheduler_closed, "scheduler admission should be closed");
 }
 #[test]
 fn test_close_after_reserve_returns_job_and_permit() {
