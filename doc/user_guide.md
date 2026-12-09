@@ -383,16 +383,19 @@ more than once has no additional effect.
 Timeout, cancellation, and total-output-budget monitoring use timer-based polling. This includes a total output budget configured by itself. The configured timer must continue progressing independently while `run()` blocks synchronously. A Tokio timer must not depend on a current-thread runtime driven only by that same blocked thread.
 
 On Windows, a successful `CancelSynchronousIo` means the cancellation request
-succeeded; it does not prove that the helper has stopped. The runner then joins
-the helper, and that join is not limited by the 100 ms deadline. The runner
-establishes one shared 100 ms helper-confirmation deadline before issuing
-cancellation requests and consults it only when a request fails; it is not
-reset for each helper or a hard deadline for the whole call. If that deadline expires,
-the returned error retains a cancellation cleanup failure so the result stays
-bounded; the affected helper may remain alive until its pipe closes. The
-current investigation status and evidence are summarized in the [Windows
-cancellation status](windows-cancellation-status.md); the [RC-002 verification
-history](rc-002-verification.md#current-summary) retains the detailed audit trail.
+succeeded; it does not prove that the helper has stopped. The runner issues all
+cancellation requests before waiting, then finishes helpers in stdout, stderr,
+stdin order. One shared 100 ms confirmation window applies to the requests that
+failed; it is not reset for each helper or a hard deadline for the whole call.
+If a failed request's helper is not confirmed finished within that window, the
+runner may skip joining that helper and retain its cancellation cleanup failure.
+A helper whose cancellation succeeded is joined without this window limiting the
+join. Joins for other helpers and the overall call are not guaranteed to finish
+within the 100 ms window. The affected helper may remain alive until its pipe
+closes. The current investigation status and evidence are summarized in the
+[Windows cancellation status](windows-cancellation-status.md); the [RC-002
+verification history](rc-002-verification.md#current-summary) retains the
+detailed audit trail.
 
 ## Bounded and Large Output
 

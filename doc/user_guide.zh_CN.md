@@ -377,10 +377,11 @@ runner 会终止受管进程树，`kind()` 为 `Cancelled`，并在可用时保�
 超时、取消和总输出预算监控都使用基于 timer 的轮询；即使只配置总输出预算也如此。调用方线程在 `run()` 中同步阻塞时，timer 仍必须独立推进。Tokio timer 不应依赖只能由同一阻塞线程驱动的 current-thread runtime。
 
 在 Windows 上，`CancelSynchronousIo` 成功只表示取消请求成功，并不能证明 helper 已经
-停止。随后 runner 会 join 该 helper；这个 join 不受 100 ms 截止时间限制。runner 会在发出
-取消请求前统一设定一个共享的 100 ms helper 确认截止时间，只有请求失败时才会检查该时间，
-且不会为每个 helper 重置；它也不是整个调用的硬期限。若该截止时间耗尽，为保证
-返回有界，错误会保留 cancellation cleanup failure；受影响的 helper 可能一直存活到管道
+停止。runner 会先发出所有取消请求，再按 stdout、stderr、stdin 的顺序处理 helper。所有失败
+请求共用一个 100 ms 确认窗口；不会为每个 helper 重置，也不构成整个调用的硬期限。如果某个
+失败请求对应的 helper 未能在该窗口内确认结束，runner 可以跳过 join，并保留该 helper 的
+cancellation cleanup failure。取消成功的 helper 会被 join，且该 join 不受此窗口限制。其他
+helper 的 join 和整个调用都不保证在 100 ms 窗口内完成。受影响的 helper 可能一直存活到管道
 关闭。当前核查状态与证据摘要见[Windows 取消状态](windows-cancellation-status.zh_CN.md)；详细审计记录保留在[RC-002 验证历史](rc-002-verification.md#current-summary)中。
 
 ## 有界输出与大输出
