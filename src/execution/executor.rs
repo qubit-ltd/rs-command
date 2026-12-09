@@ -2683,7 +2683,9 @@ mod worker_start_tests {
             }
             if Instant::now() >= deadline {
                 let status = kill_and_reap(&mut child);
-                return Some(format!("selector {test_name:?} exceeded {timeout:?} deadline (exit status {status})"));
+                return Some(format!(
+                    "selector {test_name:?} exceeded {timeout:?} deadline (exit status {status})"
+                ));
             }
             thread::sleep(Duration::from_millis(10));
         };
@@ -2696,13 +2698,19 @@ mod worker_start_tests {
                 Ok(entries) => entries,
                 Err(error) => return Some(format!("selector {test_name:?} evidence could not be read: {error}")),
             },
-            Err(error) => return Some(format!("selector {test_name:?} evidence directory could not be read: {error}")),
+            Err(error) => {
+                return Some(format!(
+                    "selector {test_name:?} evidence directory could not be read: {error}"
+                ));
+            }
         };
         if entries.len() != 1
             || entries[0].file_name() != "completed"
             || !entries[0].file_type().is_ok_and(|file_type| file_type.is_file())
         {
-            return Some(format!("selector {test_name:?} missing completion evidence or evidence was not unique"));
+            return Some(format!(
+                "selector {test_name:?} missing completion evidence or evidence was not unique"
+            ));
         }
         None
     }

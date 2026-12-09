@@ -46,17 +46,19 @@ fn supervise(test_name: &str, timeout: Duration, hang: bool) -> Option<String> {
             .env(READY_MARKER, ready_path);
     }
     let mut process = command.spawn().expect("bounded test subprocess should start");
-    if hang {
-        if let Some(error) = wait_until_ready(&mut process, evidence_dir.path().join("ready")) {
-            return Some(error);
-        }
+    if hang && let Some(error) = wait_until_ready(&mut process, evidence_dir.path().join("ready")) {
+        return Some(error);
     }
     let Some(status) = wait_for_exit(&mut process, timeout) else {
         let status = kill_and_reap(&mut process);
         if status.success() {
-            return Some(format!("selector {test_name:?} timed out after {timeout:?} and then exited successfully"));
+            return Some(format!(
+                "selector {test_name:?} timed out after {timeout:?} and then exited successfully"
+            ));
         }
-        return Some(format!("selector {test_name:?} exceeded {timeout:?} deadline (exit status {status})"));
+        return Some(format!(
+            "selector {test_name:?} exceeded {timeout:?} deadline (exit status {status})"
+        ));
     };
     if !status.success() {
         return Some(format!("selector {test_name:?} child exited with {status}"));
@@ -71,11 +73,15 @@ fn wait_until_ready(process: &mut Child, ready_path: std::path::PathBuf) -> Opti
             return None;
         }
         if let Some(status) = process.try_wait().expect("child exit should be observable") {
-            return Some(format!("hanging selector child exited before ready marker with {status}"));
+            return Some(format!(
+                "hanging selector child exited before ready marker with {status}"
+            ));
         }
         if Instant::now() >= deadline {
             let status = kill_and_reap(process);
-            return Some(format!("hanging selector did not become ready within 15s (exit status {status})"));
+            return Some(format!(
+                "hanging selector did not become ready within 15s (exit status {status})"
+            ));
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -102,17 +108,27 @@ fn kill_and_reap(process: &mut Child) -> ExitStatus {
 fn completion_evidence_error(directory: &std::path::Path, test_name: &str) -> Option<String> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(error) => return Some(format!("selector {test_name:?} evidence directory could not be read: {error}")),
+        Err(error) => {
+            return Some(format!(
+                "selector {test_name:?} evidence directory could not be read: {error}"
+            ));
+        }
     };
     let entries = match entries.collect::<Result<Vec<_>, _>>() {
         Ok(entries) => entries,
-        Err(error) => return Some(format!("selector {test_name:?} evidence entry could not be read: {error}")),
+        Err(error) => {
+            return Some(format!(
+                "selector {test_name:?} evidence entry could not be read: {error}"
+            ));
+        }
     };
     if entries.len() != 1
         || entries[0].file_name() != "completed"
         || !entries[0].file_type().is_ok_and(|file_type| file_type.is_file())
     {
-        return Some(format!("selector {test_name:?} missing completion evidence or evidence was not unique"));
+        return Some(format!(
+            "selector {test_name:?} missing completion evidence or evidence was not unique"
+        ));
     }
     None
 }
