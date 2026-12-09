@@ -26,8 +26,12 @@ use crate::CommandStdout;
 
 /// Adds managed executor operations to command runners.
 ///
-/// The methods submit commands to a [`CommandExecutor`] and collect the
-/// terminal operation result before returning output or a command session.
+/// Collecting methods submit commands to a [`CommandExecutor`], observe the
+/// terminal operation outcome, and wait for settlement observation before
+/// returning output. All four `start_session*` methods instead return session
+/// stream endpoints and an operation handle after successful admission.
+/// Callers observe the outcome and resource settlement separately through the
+/// handle; they may consume session endpoints before observing the outcome.
 pub trait ManagedCommandRunnerApi {
     /// Runs a command through the managed executor and waits for settlement.
     ///
