@@ -12,6 +12,20 @@
       "commands": ["check", "test", "doc"],
       "defaultFeatures": false,
       "features": []
+    },
+    {
+      "name": "managed-handoff",
+      "commands": ["test"],
+      "testTargets": ["managed_handoff_tests"],
+      "defaultFeatures": false,
+      "features": ["async"]
+    },
+    {
+      "name": "documentation-examples",
+      "commands": ["test"],
+      "testTargets": ["documentation_examples_tests"],
+      "defaultFeatures": false,
+      "features": []
     }
   ]
 }
