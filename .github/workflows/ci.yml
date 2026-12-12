@@ -24,6 +24,6 @@ jobs:
       pull-requests: write
       pages: write
       id-token: write
-    uses: qubit-ltd/rs-infra-ci/.github/workflows/github-ci-v2.yml@7f42238cd6623254c28d0fdb40690a8685e78942
+    uses: qubit-ltd/rs-infra-ci/.github/workflows/github-ci.yml@main
     with:
       verify-os: '["ubuntu-latest", "windows-2022", "macos-15"]'
