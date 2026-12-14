@@ -23,6 +23,7 @@ use super::output_reader::OutputReader;
 use super::output_reader_finish::OutputReaderFinish;
 use super::stdin_pipe::join_stdin_writer;
 use super::stdin_writer::OptionalStdinWriter;
+use super::stdin_writer::StdinWriter;
 use crate::CommandCleanupFailure;
 use crate::CommandError;
 use crate::CommandOutput;
@@ -35,6 +36,34 @@ const HELPER_CANCELLATION_CONFIRMATION_TIMEOUT: Duration = Duration::from_millis
 
 /// Delay between checks while confirming a failed helper cancellation.
 const HELPER_CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(1);
+
+/// Helpers that could not be joined during bounded cancellation confirmation.
+#[must_use = "detached helpers must be transferred to managed cleanup"]
+pub(in crate::command_runner) struct PendingIoHelpers {
+    stdout: Option<OutputReader>,
+    stderr: Option<OutputReader>,
+    stdin: Option<StdinWriter>,
+}
+
+impl PendingIoHelpers {
+    /// Returns whether cancellation joined every I/O helper.
+    pub(in crate::command_runner) fn is_empty(&self) -> bool {
+        self.stdout.is_none() && self.stderr.is_none() && self.stdin.is_none()
+    }
+
+    /// Joins every helper after the reaper observes that it has finished.
+    pub(in crate::command_runner) fn join(self, command: &str) {
+        if let Some(reader) = self.stdout {
+            let _ = reader.join();
+        }
+        if let Some(reader) = self.stderr {
+            let _ = reader.join();
+        }
+        if let Some(writer) = self.stdin {
+            let _ = join_stdin_writer(command, Some(writer));
+        }
+    }
+}
 
 /// Output and stdin helper threads for one running command.
 #[must_use = "command I/O owns helper threads that must be collected"]
@@ -106,12 +135,17 @@ impl CommandIo {
             && self.stdin_writer.as_ref().is_none_or(|writer| writer.is_finished())
     }
 
-    /// Requests every helper to stop while retaining the helper handles.
-    pub(in crate::command_runner) fn request_cancel(&self) {
+    /// Stops session channels before cleanup waits for helper completion.
+    pub(in crate::command_runner) fn stop_session_bridge(&self) {
         if let Some(bridge) = &self.session_bridge {
             bridge.request_output_stop();
             bridge.close_stdin();
         }
+    }
+
+    /// Requests every helper to stop while retaining the helper handles.
+    pub(in crate::command_runner) fn request_cancel(&self) {
+        self.stop_session_bridge();
         let _ = self.stdout_reader.cancel();
         let _ = self.stderr_reader.cancel();
         if let Some(writer) = self.stdin_writer.as_ref() {
@@ -178,7 +212,8 @@ impl CommandIo {
     ///
     /// Captured output plus cancellation failures in stdout/stderr/stdin
     /// order. Interrupted streams whose helper could not be joined are marked
-    /// incomplete.
+    /// incomplete. Helpers that remain unfinished are returned to the caller
+    /// for managed ownership transfer.
     ///
     /// # Errors
     ///
@@ -193,10 +228,15 @@ impl CommandIo {
         command: &str,
         status: std::process::ExitStatus,
         elapsed: F,
-    ) -> (Result<CommandOutput, CommandError>, Vec<CommandCleanupFailure>)
+    ) -> (
+        Result<CommandOutput, CommandError>,
+        Vec<CommandCleanupFailure>,
+        PendingIoHelpers,
+    )
     where
         F: FnOnce() -> Result<Duration, TimeError>,
     {
+        self.stop_session_bridge();
         let Self {
             stdout_reader,
             stderr_reader,
@@ -224,19 +264,34 @@ impl CommandIo {
                 if let Some(source) = stdin_cancellation {
                     cleanup_failures.push(CommandCleanupFailure::StdinCancellation { source });
                 }
+                let (stdout_output, stdout_pending) = stdout_result
+                    .map(OutputReaderFinish::into_parts)
+                    .unwrap_or_else(|| (detached_output(), None));
+                let (stderr_output, stderr_pending) = stderr_result
+                    .map(OutputReaderFinish::into_parts)
+                    .unwrap_or_else(|| (detached_output(), None));
+                let (stdin_output, stdin_pending) = match stdin_result {
+                    Some(StdinWriterFinish::Joined(result)) => (result, None),
+                    Some(StdinWriterFinish::Detached(writer)) => (Ok(()), Some(writer)),
+                    None => (Ok(()), None),
+                };
                 let output = collect_output_results(
                     command,
                     status,
                     elapsed(),
-                    stdout_result
-                        .map(OutputReaderFinish::into_output_result)
-                        .unwrap_or_else(detached_output),
-                    stderr_result
-                        .map(OutputReaderFinish::into_output_result)
-                        .unwrap_or_else(detached_output),
-                    stdin_result.unwrap_or(Ok(())),
+                    stdout_output,
+                    stderr_output,
+                    stdin_output,
                 );
-                (output, cleanup_failures)
+                (
+                    output,
+                    cleanup_failures,
+                    PendingIoHelpers {
+                        stdout: stdout_pending,
+                        stderr: stderr_pending,
+                        stdin: stdin_pending,
+                    },
+                )
             },
         )
     }
@@ -249,17 +304,89 @@ impl CommandIo {
     ///
     /// # Returns
     ///
-    /// All helper failures in stdout/stderr/stdin order after all joins
-    /// complete.
-    #[must_use = "handle helper cleanup failures"]
-    pub(in crate::command_runner) fn cancel_and_join(self, command: &str) -> Vec<CommandCleanupFailure> {
+    /// Cleanup failures in stdout/stderr/stdin order and handles for helpers
+    /// that remain unfinished after bounded cancellation confirmation.
+    #[must_use = "handle helper cleanup failures and transfer pending helpers"]
+    pub(in crate::command_runner) fn cancel_and_join_with_pending(
+        self,
+        command: &str,
+    ) -> (Vec<CommandCleanupFailure>, PendingIoHelpers) {
+        self.stop_session_bridge();
         let Self {
             stdout_reader,
             stderr_reader,
             stdin_writer,
             ..
         } = self;
-        cancel_and_join_started_helpers(command, Some(stdout_reader), Some(stderr_reader), stdin_writer)
+        let (failures, pending) = finish_helpers(
+            command,
+            Some(stdout_reader),
+            Some(stderr_reader),
+            stdin_writer,
+            |stdout_result, stderr_result, stdin_result, stdout_cancellation, stderr_cancellation, stdin_cancellation| {
+                let mut failures = Vec::new();
+                let stdout = match stdout_result {
+                    Some(OutputReaderFinish::Joined(result)) => {
+                        push_stdout_failures(
+                            &mut failures,
+                            Some(OutputReaderFinish::Joined(result)),
+                            stdout_cancellation,
+                        );
+                        None
+                    }
+                    Some(OutputReaderFinish::Detached { reader, .. }) => {
+                        if let Some(source) = stdout_cancellation {
+                            failures.push(CommandCleanupFailure::StdoutCancellation { source });
+                        }
+                        Some(reader)
+                    }
+                    None => None,
+                };
+                let stderr = match stderr_result {
+                    Some(OutputReaderFinish::Joined(result)) => {
+                        push_stderr_failures(
+                            &mut failures,
+                            Some(OutputReaderFinish::Joined(result)),
+                            stderr_cancellation,
+                        );
+                        None
+                    }
+                    Some(OutputReaderFinish::Detached { reader, .. }) => {
+                        if let Some(source) = stderr_cancellation {
+                            failures.push(CommandCleanupFailure::StderrCancellation { source });
+                        }
+                        Some(reader)
+                    }
+                    None => None,
+                };
+                let stdin = match stdin_result {
+                    Some(StdinWriterFinish::Joined(result)) => {
+                        push_stdin_failures(
+                            &mut failures,
+                            Some(StdinWriterFinish::Joined(result)),
+                            stdin_cancellation,
+                        );
+                        None
+                    }
+                    Some(StdinWriterFinish::Detached(writer)) => {
+                        if let Some(source) = stdin_cancellation {
+                            failures.push(CommandCleanupFailure::StdinCancellation { source });
+                        }
+                        Some(writer)
+                    }
+                    None => None,
+                };
+                (failures, PendingIoHelpers { stdout, stderr, stdin })
+            },
+        );
+        (failures, pending)
+    }
+
+    /// Test-only compatibility helper for verifying cancellation diagnostics.
+    #[cfg(test)]
+    pub(in crate::command_runner) fn cancel_and_join(self, command: &str) -> Vec<CommandCleanupFailure> {
+        let (failures, _pending_helpers) = self.cancel_and_join_with_pending(command);
+        failures
     }
 }
 
@@ -312,6 +439,11 @@ pub(super) fn cancel_and_join_started_helpers(
     )
 }
 
+enum StdinWriterFinish {
+    Joined(Result<(), CommandError>),
+    Detached(StdinWriter),
+}
+
 /// Cancels every supplied helper and passes bounded join results to one
 /// finalizer.
 /// # Parameters
@@ -333,7 +465,7 @@ fn finish_helpers<R>(
     finish: impl FnOnce(
         Option<OutputReaderFinish>,
         Option<OutputReaderFinish>,
-        Option<Result<(), CommandError>>,
+        Option<StdinWriterFinish>,
         Option<io::Error>,
         Option<io::Error>,
         Option<io::Error>,
@@ -378,7 +510,7 @@ fn finish_helpers_with_wait<R, W>(
     finish: impl FnOnce(
         Option<OutputReaderFinish>,
         Option<OutputReaderFinish>,
-        Option<Result<(), CommandError>>,
+        Option<StdinWriterFinish>,
         Option<io::Error>,
         Option<io::Error>,
         Option<io::Error>,
@@ -416,7 +548,7 @@ where
         stderr_cancellation,
         matches!(stderr_result.as_ref(), Some(OutputReaderFinish::Joined(_))),
     );
-    let stdin_cancellation = retain_cancellation_failure(stdin_cancellation, stdin_result.is_some());
+    let stdin_cancellation = retain_cancellation_failure(stdin_cancellation, matches!(stdin_result.as_ref(), Some(StdinWriterFinish::Joined(_))));
 
     finish(
         stdout_result,
@@ -457,7 +589,7 @@ fn finish_output_reader(
     wait: &mut impl FnMut(&dyn Fn() -> bool, Instant) -> bool,
 ) -> Option<OutputReaderFinish> {
     if cancellation_failed && !wait(&|| reader.is_finished(), confirmation_deadline) {
-        return Some(OutputReaderFinish::Detached(reader.detached_output()));
+        return Some(OutputReaderFinish::Detached { output: reader.detached_output(), reader });
     }
     Some(OutputReaderFinish::Joined(join_output_reader(reader)))
 }
@@ -476,14 +608,16 @@ fn finish_optional_stdin_writer(
     cancellation_failed: bool,
     confirmation_deadline: Instant,
     wait: &mut impl FnMut(&dyn Fn() -> bool, Instant) -> bool,
-) -> Option<Result<(), CommandError>> {
-    if cancellation_failed
-        && let Some(writer) = writer.as_ref()
-        && !wait(&|| writer.is_finished(), confirmation_deadline)
-    {
-        return None;
+) -> Option<StdinWriterFinish> {
+    if cancellation_failed {
+        let unfinished = writer
+            .as_ref()
+            .is_some_and(|writer| !wait(&|| writer.is_finished(), confirmation_deadline));
+        if unfinished {
+            return writer.map(StdinWriterFinish::Detached);
+        }
     }
-    Some(join_stdin_writer(command, writer))
+    Some(StdinWriterFinish::Joined(join_stdin_writer(command, writer)))
 }
 
 /// Discards the Windows no-pending-operation race only after bounded
@@ -572,10 +706,10 @@ fn push_stderr_failures(
 /// * `cancellation` - Cancellation request whose failure may be retained.
 fn push_stdin_failures(
     failures: &mut Vec<CommandCleanupFailure>,
-    result: Option<Result<(), CommandError>>,
+    result: Option<StdinWriterFinish>,
     cancellation: Option<io::Error>,
 ) {
-    if let Some(Err(error)) = result {
+    if let Some(StdinWriterFinish::Joined(Err(error))) = result {
         failures.extend(error.into_cleanup_failures());
     }
     if let Some(source) = cancellation {
@@ -934,9 +1068,10 @@ mod tests {
                     .status()
                     .expect("rustc should provide an exit status");
 
-                let (result, failures) =
+                let (result, failures, pending) =
                     CommandIo::new(stdout, stderr, None).cancel_and_collect("command", status, || Ok(Duration::ZERO));
                 release.store(true);
+                pending.join("command");
                 let output = result.expect("detaching a reader should still produce a command result");
 
                 assert!(output.stdout().is_empty());
@@ -974,8 +1109,9 @@ mod tests {
             .status()
             .expect("rustc should provide an exit status");
 
-        let (result, failures) =
+        let (result, failures, pending) =
             CommandIo::new(stdout, stderr, None).cancel_and_collect("command", status, || Ok(Duration::from_millis(3)));
+        pending.join("command");
         let output = result.expect("successfully joined readers should produce output");
 
         assert_eq!(output.stdout(), b"stdout snapshot");
@@ -1191,7 +1327,7 @@ mod tests {
         let (stderr_cancellation, _stderr_token) = IoCancellation::pair().expect("stderr cancellation should create");
         let stderr = completed_reader(stderr_cancellation);
 
-        let (output, failures) = CommandIo::new(reader, stderr, None).cancel_and_collect(
+        let (output, failures, pending) = CommandIo::new(reader, stderr, None).cancel_and_collect(
             "test command",
             std::process::Command::new("rustc")
                 .arg("--version")
@@ -1199,6 +1335,7 @@ mod tests {
                 .expect("rustc should provide an exit status"),
             || Ok(Duration::ZERO),
         );
+        pending.join("test command");
 
         assert!(matches!(
             output.expect_err("reader failure should remain primary").reason(),

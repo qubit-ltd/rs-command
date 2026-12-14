@@ -120,6 +120,18 @@ impl ByteChannel {
         }
     }
 
+    /// Waits up to the supplied duration for a blocking reader to reach the
+    /// empty-queue wait.
+    #[cfg(test)]
+    pub(crate) fn wait_until_reader_blocked_for(&self, timeout: std::time::Duration) -> bool {
+        let (lock, condition) = &self.reader_wait_entered;
+        let count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (_guard, result) = condition
+            .wait_timeout_while(count, timeout, |count| *count == 0)
+            .unwrap_or_else(|e| e.into_inner());
+        !result.timed_out()
+    }
+
     /// Writes a bounded chunk without blocking the async executor.
     ///
     /// # Parameters

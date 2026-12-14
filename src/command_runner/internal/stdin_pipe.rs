@@ -430,6 +430,10 @@ mod tests {
     use super::write_stdin_session;
     #[cfg(unix)]
     use super::write_stdin_until_cancelled;
+    #[cfg(unix)]
+    use crate::session::channel::SessionChannels;
+    #[cfg(unix)]
+    use crate::session::contracts::SessionBridge;
     use crate::CommandErrorKind;
 
     #[cfg(unix)]
@@ -804,6 +808,45 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(output.stdout, b"prefixsession");
         assert!(bridge.stdin_closed.load_seq_cst());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_session_stdin_stop_wakes_helper_blocked_on_empty_bridge() {
+        let channels = SessionChannels::new();
+        let bridge = channels.bridge.clone();
+        let mut child = ProcessCommand::new("sh")
+            .arg("-c")
+            .arg("cat >/dev/null")
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("test child should spawn");
+        let writer = write_stdin_session("command", &mut child, None, Some(bridge.clone()))
+            .expect("session stdin writer should start");
+        let writer = writer.expect("session stdin helper should exist");
+
+        // Keep the endpoint alive while proving the helper reached its empty
+        // bridge receive; closing or dropping it would satisfy the receive.
+        let blocked = bridge.wait_for_stdin_reader_for_test(std::time::Duration::from_secs(5));
+
+        // Match stop ordering: close the bridge first so the blocked receive
+        // wakes, then cancel and join the helper. This cleanup also runs when
+        // the bounded handshake times out.
+        bridge.close_stdin();
+        let cancel_result = writer.cancel();
+        let join_result = writer.join();
+        let child_result = child.wait();
+
+        assert!(
+            blocked,
+            "stdin helper should block on the empty bridge receive before stop"
+        );
+        cancel_result.expect("stdin helper cancellation should succeed");
+        join_result
+            .expect("stdin helper thread should join")
+            .expect("stdin helper should stop cleanly");
+        child_result.expect("test child should exit after stdin closes");
+        drop(channels.stdin);
     }
 
     #[cfg(unix)]

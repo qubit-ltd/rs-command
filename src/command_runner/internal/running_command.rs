@@ -15,6 +15,7 @@ use qubit_clock::Timer;
 use qubit_operation::OperationContext;
 
 use super::command_io::CommandIo;
+use super::command_io::PendingIoHelpers;
 use super::finished_command::FinishedCommand;
 use super::managed_child_process::ManagedChildProcess;
 use super::process_terminator::ProcessTerminator;
@@ -420,6 +421,7 @@ impl RunningCommand {
             _ => None,
         };
         let total_budget = self.total_budget.clone();
+        self.io.stop_session_bridge();
         let outcome = match ProcessTerminator::new(&mut self.child_process).terminate(observed_status) {
             Ok(outcome) => outcome,
             Err(failure) => {
@@ -518,9 +520,10 @@ impl RunningCommand {
                         while !io.is_finished() {
                             std::thread::sleep(Duration::from_millis(2));
                         }
-                        let _ = io.cancel_and_collect(&command_text, outcome.status, || {
+                        let (_, _, pending_helpers) = io.cancel_and_collect(&command_text, outcome.status, || {
                             Ok::<Duration, TimeError>(Duration::ZERO)
                         });
+                        pending_helpers.join(&command_text);
                         drop(lease);
                         if let Some(observer) = completion_observer {
                             observer.complete();
@@ -591,8 +594,8 @@ impl RunningCommand {
     ///
     /// # Returns
     ///
-    /// Finished command output after all helpers have been cancelled and
-    /// joined.
+    /// Finished command output after helpers have been cancelled and any
+    /// unfinished helpers have been transferred to managed cleanup.
     ///
     /// # Errors
     ///
@@ -607,11 +610,19 @@ impl RunningCommand {
             io,
             started_at,
             timer,
+            capacity_lease,
+            reaper_observer,
             ..
         } = self;
-        let (output, cleanup_failures) = io.cancel_and_collect(&command_text, status, move || {
+        let (output, cleanup_failures, pending_helpers) = io.cancel_and_collect(&command_text, status, move || {
             timer.clock().now().duration_since(started_at)
         });
+        handoff_detached_helpers(
+            command_text.clone(),
+            pending_helpers,
+            capacity_lease,
+            reaper_observer,
+        );
         (
             output.map(|output| FinishedCommand { command_text, output }),
             cleanup_failures,
@@ -634,15 +645,54 @@ impl RunningCommand {
 
     /// Completes without process output and preserves the primary error.
     ///
-    /// This method always invokes helper cancellation and joining before
-    /// returning `primary`, retaining every cleanup failure.
+    /// This method cancels helpers, joins completed helpers, and transfers any
+    /// unfinished helpers to managed cleanup before returning `primary`.
     /// # Parameters
     ///
     /// * `primary` - Primary command error to preserve.
     fn finish_without_status(self, primary: CommandError) -> CommandError {
-        let cleanup_failures = self.io.cancel_and_join(&self.command_text);
+        let Self {
+            command_text,
+            io,
+            capacity_lease,
+            reaper_observer,
+            ..
+        } = self;
+        let (cleanup_failures, pending_helpers) = io.cancel_and_join_with_pending(&command_text);
+        handoff_detached_helpers(command_text, pending_helpers, capacity_lease, reaper_observer);
         primary.with_cleanup_failures(cleanup_failures)
     }
+}
+
+/// Transfers helpers that outlived bounded cancellation confirmation to the reaper.
+///
+/// A known-exited child is deliberately absent from this owner: cleanup must
+/// join the helpers and release the lease without waiting on the child again.
+fn handoff_detached_helpers(
+    command_text: String,
+    helpers: PendingIoHelpers,
+    lease: Option<ReservationLease>,
+    observer: Option<ReaperObserver>,
+) {
+    if helpers.is_empty() {
+        return;
+    }
+    if let Some(observer) = &observer {
+        observer.mark_pending();
+    }
+    let completion_observer = observer.clone();
+    let owner = ReaperOwner::new(move || {
+        helpers.join(&command_text);
+        drop(lease);
+        if let Some(observer) = completion_observer {
+            observer.complete();
+        }
+    });
+    let handoff = match observer.as_ref() {
+        Some(observer) => observer.handoff_owner(owner),
+        None => Reaper::global().handoff(owner),
+    };
+    handle_uncertain_handoff(observer, handoff);
 }
 
 /// Reclaims a rejected runtime cleanup owner or retains it for deferred retry.
@@ -2264,6 +2314,88 @@ mod tests {
             .kill_error(io::Error::other("tree termination failed"))
             .try_wait_results((0..8).map(|_| Ok(None)));
         ManagedChildProcess::new(Box::new(tree), true)
+    }
+
+    #[test]
+    fn test_known_exit_detached_helper_keeps_managed_lease_until_join() {
+        use std::sync::mpsc::TryRecvError;
+        use std::time::Duration;
+
+        use qubit_atomic::atomic::primitive::AtomicUsize;
+
+        use crate::execution::backend::ReaperObserver;
+        use crate::execution::contracts::ReservationLease;
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let child = ScriptedChild::new("child", raw_child(), Arc::clone(&calls)).wait_status(status(0));
+        let releases = Arc::new(AtomicUsize::new(0));
+        let released = Arc::clone(&releases);
+        let lease = ReservationLease::new(move || {
+            released.seq_cst().fetch_add(1);
+        });
+        let (observer, completed) = ReaperObserver::pair();
+        let started = ManualMonotonicClock::new_shared();
+        let timer = ManualMonotonicClock::new_shared();
+        let (stdout, reader_release) = blocked_unbudgeted_reader();
+        let writer_release = Arc::clone(&reader_release.release);
+        let writer_lifetime = Arc::new(AtomicBool::new(false));
+        let writer_lifetime_ref = Arc::clone(&writer_lifetime);
+        let stdin = StdinWriter::new(
+            thread::spawn(move || {
+                let _writer_lifetime_ref = writer_lifetime_ref;
+                while !writer_release.load() {
+                    thread::yield_now();
+                }
+                Ok(())
+            }),
+            IoCancellation::failing("stdin cancellation failed"),
+        );
+        let command = RunningCommand::new_with_reaper(
+            "known exit reaper test".to_owned(),
+            ManagedChildProcess::new(Box::new(child), true),
+            CommandIo::new(stdout, joined_stderr_reader(), Some(stdin)),
+            started.now(),
+            timer.new_timer(),
+            RunningCommandResources {
+                cancellation_token: None,
+                operation_cancellation_token: None,
+                start_gate: None,
+                total_budget: None,
+                capacity_lease: Some(lease),
+                reaper_observer: Some(observer.clone()),
+                session_bridge: None,
+                operation_context: None,
+            },
+        );
+
+        let error = expect_error(
+            command.resolve_event(RunEvent::Cancelled { status: Some(status(0)) }, None),
+            "cancellation should retain its primary result while detached cleanup continues",
+        );
+        assert_eq!(error.kind(), CommandErrorKind::Cancelled);
+        assert!(observer.is_pending());
+        assert_eq!(releases.load_seq_cst(), 0, "lease must remain held before helper join");
+        assert_eq!(completed.try_recv(), Err(TryRecvError::Empty));
+        assert!(error
+            .cleanup_failures()
+            .iter()
+            .any(|failure| matches!(failure, CommandCleanupFailure::StdoutCancellation { .. })));
+        assert!(error
+            .cleanup_failures()
+            .iter()
+            .any(|failure| matches!(failure, CommandCleanupFailure::StdinCancellation { .. })));
+
+        reader_release.release.store(true);
+        completed
+            .recv_timeout(Duration::from_secs(3))
+            .expect("reaper should join the released helper and complete settlement");
+        assert_eq!(releases.load_seq_cst(), 1, "lease should be released exactly once after join");
+        assert!(observer.is_complete());
+        assert_eq!(completed.try_recv(), Err(TryRecvError::Disconnected), "ownership should complete once");
+        assert!(
+            !calls.lock().unwrap().iter().any(|call| call == "child.wait"),
+            "known-exited cleanup must not wait on the child again"
+        );
     }
 
     #[test]
