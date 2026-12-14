@@ -152,6 +152,11 @@ mod tests {
         }));
         assert!(poison.is_err());
 
+        assert!(
+            slot.try_get().is_none(),
+            "a poisoned unpublished slot should still report no observer"
+        );
+
         let (observer, expected_id) = completed_observer();
         slot.set(observer);
 

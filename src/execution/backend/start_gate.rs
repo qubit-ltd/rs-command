@@ -455,6 +455,11 @@ mod tests {
         })
         .join();
 
+        assert!(
+            !gate.observe_external_cancellation(),
+            "a poisoned gate without an external cancellation should remain unstopped"
+        );
+
         let cancellation = gate.cancellation();
         assert!(gate.authorize().is_some());
         assert!(!gate.request_stop(StopReason::Timeout));

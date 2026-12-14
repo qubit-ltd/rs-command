@@ -127,4 +127,24 @@ mod tests {
             .expect("dropping recovery owner should release capacity");
         operation.wait_settlement().unwrap();
     }
+
+    #[test]
+    fn test_poisoned_retained_state_recovers_completion_and_retry_checks() {
+        let owner = PreparationRecoveryOwner {
+            retained: Mutex::new(None),
+            _capacity_lease: Mutex::new(None),
+        };
+        let poison = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _retained = owner.retained.lock().unwrap();
+            panic!("inject poisoned preparation recovery owner state");
+        }));
+        assert!(poison.is_err());
+
+        assert!(owner.is_complete(), "an empty retained state is complete after poison recovery");
+        assert_eq!(
+            owner.retry_cleanup().unwrap_err(),
+            RecoveryRetryError::OwnerAlreadyConsumed,
+            "retry should preserve the consumed-owner result after poison recovery"
+        );
+    }
 }

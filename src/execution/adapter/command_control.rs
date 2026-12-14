@@ -610,6 +610,12 @@ mod tests {
         }));
         assert!(poison.is_err());
 
+        assert_eq!(
+            control.operation_id(),
+            None,
+            "operation identity should remain readable after mutex poisoning"
+        );
+
         let report = settlement_report();
         assert!(control.bind(report.operation_id));
         control.running();
