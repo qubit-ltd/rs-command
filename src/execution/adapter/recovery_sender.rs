@@ -7,8 +7,7 @@
 // =============================================================================
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+use qubit_atomic::atomic::primitive::AtomicUsize;
 use std::sync::mpsc::SyncSender;
 use std::sync::mpsc::TrySendError;
 
@@ -57,21 +56,11 @@ impl RecoverySender {
     /// # Parameters
     /// * `item`: Recovery owner and operation state to enqueue.
     pub(crate) fn try_send(&self, item: RecoveryItem) -> Result<(), TrySendError<RecoveryItem>> {
-        let mut count = self.outstanding.load(Ordering::Acquire);
-        loop {
-            if count >= self.capacity {
-                return Err(TrySendError::Full(item));
-            }
-            match self
-                .outstanding
-                .compare_exchange_weak(count, count + 1, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => break,
-                Err(actual) => count = actual,
-            }
+        if self.outstanding.try_fetch_inc_up_to(self.capacity).is_err() {
+            return Err(TrySendError::Full(item));
         }
         self.sender.try_send(item).inspect_err(|_error| {
-            self.outstanding.fetch_sub(1, Ordering::AcqRel);
+            self.outstanding.fetch_sub(1);
         })
     }
 
@@ -82,9 +71,9 @@ impl RecoverySender {
     /// * `item`: Recovery item to send.
     #[cfg(test)]
     pub(crate) fn send(&self, item: RecoveryItem) -> Result<(), std::sync::mpsc::SendError<RecoveryItem>> {
-        self.outstanding.fetch_add(1, Ordering::AcqRel);
+        self.outstanding.fetch_add(1);
         self.sender.send(item).inspect_err(|_error| {
-            self.outstanding.fetch_sub(1, Ordering::AcqRel);
+            self.outstanding.fetch_sub(1);
         })
     }
 }

@@ -7,8 +7,7 @@
 // =============================================================================
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+use qubit_atomic::atomic::primitive::AtomicUsize;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Wake;
@@ -55,7 +54,7 @@ struct CountWake(AtomicUsize);
 
 impl Wake for CountWake {
     fn wake(self: Arc<Self>) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.seq_cst().fetch_add(1);
     }
 }
 
@@ -115,8 +114,8 @@ fn test_retry_timer_wakes_the_most_recently_registered_waker() {
     );
     complete_retry_timer(scheduled.take().expect("first poll must schedule a message"));
 
-    assert_eq!(first.0.load(Ordering::SeqCst), 0);
-    assert_eq!(second.0.load(Ordering::SeqCst), 1);
+    assert_eq!(first.0.load_seq_cst(), 0);
+    assert_eq!(second.0.load_seq_cst(), 1);
     assert!(matches!(
         delay.poll_with_schedule(&mut second_context, reject_retry_schedule),
         Poll::Ready(Ok(()))
@@ -151,7 +150,7 @@ fn test_retry_delay_schedule_and_completion_boundaries() {
     assert!(state.is_cancelled());
     assert!(state.inner.lock().unwrap().0.is_none());
     complete_retry_timer(item);
-    assert_eq!(wake_count.0.load(Ordering::SeqCst), 0);
+    assert_eq!(wake_count.0.load_seq_cst(), 0);
 }
 
 #[test]
@@ -251,7 +250,7 @@ fn test_retry_timer_processes_expired_pending_while_queue_has_messages() {
 
     process_retry_timers(&mut pending, std::time::Instant::now());
 
-    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+    assert_eq!(wakes.0.load_seq_cst(), 1);
     assert!(pending.is_empty());
     assert_eq!(timer.in_flight(), 64);
     assert_eq!(rx.try_iter().count(), 64);
@@ -406,7 +405,7 @@ fn test_retry_timer_shutdown_before_worker_start_disconnects_queued_messages() {
 
     assert_eq!(first.poll(&Waker::noop().clone()), RetryTimerResult::Ready);
     assert_eq!(second.poll(&Waker::noop().clone()), RetryTimerResult::Disconnected);
-    assert_eq!(in_flight.load(Ordering::Acquire), 0);
+    assert_eq!(in_flight.load(), 0);
 }
 
 #[test]
@@ -427,5 +426,5 @@ fn test_retry_timer_shutdown_while_waiting_disconnects_pending_messages() {
 
     assert_eq!(first.poll(&Waker::noop().clone()), RetryTimerResult::Ready);
     assert_eq!(second.poll(&Waker::noop().clone()), RetryTimerResult::Disconnected);
-    assert_eq!(in_flight.load(Ordering::Acquire), 0);
+    assert_eq!(in_flight.load(), 0);
 }

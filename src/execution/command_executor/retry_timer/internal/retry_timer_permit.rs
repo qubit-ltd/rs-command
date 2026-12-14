@@ -6,17 +6,20 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 //! RAII permit for a queued or pending retry timer.
+use qubit_atomic::atomic::primitive::AtomicUsize;
+use std::sync::Arc;
+
 /// Holds one shared in-flight retry timer slot until the message is completed
 /// or discarded.
 pub(super) struct RetryTimerPermit(
     /// Shared count decremented when this message leaves the queue or pending
     /// set.
-    pub(super) std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) Arc<AtomicUsize>,
 );
 
 impl Drop for RetryTimerPermit {
     /// Releases the shared in-flight slot.
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        self.0.fetch_sub(1);
     }
 }
