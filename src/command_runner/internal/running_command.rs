@@ -271,8 +271,8 @@ impl RunningCommand {
                 status: Some(status),
             };
         }
-        if self.io.poll_read_failure() {
-            return RunEvent::OutputReadFailed { status: Some(status) };
+        if let Some(stream) = self.io.poll_read_failure() {
+            return RunEvent::OutputReadFailed { status: Some(status), stream };
         }
         RunEvent::Exited(status)
     }
@@ -354,8 +354,8 @@ impl RunningCommand {
             }
             None => CANCELLATION_POLL_INTERVAL,
         };
-        if self.io.poll_read_failure() {
-            return Err(RunEvent::OutputReadFailed { status });
+        if let Some(stream) = self.io.poll_read_failure() {
+            return Err(RunEvent::OutputReadFailed { status, stream });
         }
         if timeout.is_none()
             && self.cancellation_token.is_none()
@@ -442,7 +442,11 @@ impl RunningCommand {
             return Err(self.finish_without_status(error));
         }
         let command_text = self.command_text.clone();
-        let (finished, io_cleanup_failures) = self.complete_after_termination(status);
+        let selected_read_stream = match &reason {
+            StopReason::OutputReadFailed { stream, .. } => Some(*stream),
+            _ => None,
+        };
+        let (finished, io_cleanup_failures) = self.complete_after_termination(status, selected_read_stream);
         let finished = match finished {
             Ok(finished) => finished,
             Err(mut error) => {
@@ -604,6 +608,7 @@ impl RunningCommand {
     fn complete_after_termination(
         self,
         status: ExitStatus,
+        selected_read_stream: Option<crate::OutputStream>,
     ) -> (Result<FinishedCommand, CommandError>, Vec<CommandCleanupFailure>) {
         let Self {
             command_text,
@@ -614,9 +619,12 @@ impl RunningCommand {
             reaper_observer,
             ..
         } = self;
-        let (output, cleanup_failures, pending_helpers) = io.cancel_and_collect(&command_text, status, move || {
-            timer.clock().now().duration_since(started_at)
-        });
+        let (output, cleanup_failures, pending_helpers) = io.cancel_and_collect_with_preferred_stream(
+            &command_text,
+            status,
+            selected_read_stream,
+            move || timer.clock().now().duration_since(started_at),
+        );
         handoff_detached_helpers(
             command_text.clone(),
             pending_helpers,
@@ -1282,6 +1290,77 @@ mod tests {
 
     fn audit_live_child(state: Arc<AuditChildState>) -> ManagedChildProcess {
         ManagedChildProcess::new(Box::new(AuditChild::new(state)), false)
+    }
+
+    #[test]
+    fn test_stderr_read_failure_remains_primary_over_stdout_tee_failure_after_termination() {
+        let state = audit_state();
+        let (stdout_cancel, _) = IoCancellation::pair().expect("stdout cancellation should create");
+        let (stderr_cancel, _) = IoCancellation::pair().expect("stderr cancellation should create");
+        let stdout = OutputReader::new(
+            thread::spawn(|| {
+                Err(OutputCaptureError::Write {
+                    path: "stdout.log".into(),
+                    source: io::Error::other("stdout tee failed first"),
+                    output: CapturedOutput {
+                        bytes: b"partial stdout".to_vec(),
+                        truncated: false,
+                        complete: false,
+                    },
+                })
+            }),
+            stdout_cancel,
+        );
+        let stderr = OutputReader::new(
+            thread::spawn(|| {
+                Err(OutputCaptureError::Read {
+                    source: io::Error::other("stderr read triggered termination"),
+                    output: CapturedOutput {
+                        bytes: b"partial stderr".to_vec(),
+                        truncated: false,
+                        complete: false,
+                    },
+                })
+            }),
+            stderr_cancel,
+        );
+        while !stdout.is_finished() || !stderr.is_finished() {
+            thread::yield_now();
+        }
+        let clock = ManualMonotonicClock::new_shared();
+        let started_at = clock.now();
+        let running = RunningCommand::new(
+            "cross-stream read failure".to_owned(),
+            audit_live_child(Arc::clone(&state)),
+            CommandIo::new(stdout, stderr, None),
+            started_at,
+            clock.new_timer(),
+            None,
+            None,
+        );
+
+        let error = running
+            .wait_for_completion(None)
+            .expect_err("stderr read failure should terminate the child");
+
+        assert!(matches!(
+            error.reason(),
+            CommandErrorReason::ReadOutputFailed {
+                stream: OutputStream::Stderr,
+                source,
+            } if source.to_string() == "stderr read triggered termination"
+        ));
+        assert!(matches!(
+            error.cleanup_failures(),
+            [CommandCleanupFailure::StdoutWrite { path, source }]
+                if path == std::path::Path::new("stdout.log")
+                    && source.to_string() == "stdout tee failed first"
+        ));
+        let output = error.output().expect("both partial stream captures should remain");
+        assert_eq!(output.stdout(), b"partial stdout");
+        assert_eq!(output.stderr(), b"partial stderr");
+        assert!(!output.stdout_complete());
+        assert!(!output.stderr_complete());
     }
 
     fn audit_state() -> Arc<AuditChildState> {
