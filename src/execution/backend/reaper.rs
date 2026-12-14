@@ -64,9 +64,9 @@ impl Reaper {
 
     #[cfg(test)]
     pub(crate) fn with_startup_failures(failures: usize) -> Self {
-        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts = std::sync::Arc::new(qubit_atomic::atomic::primitive::AtomicUsize::new(0));
         Self::with_initializer(move || {
-            if attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < failures {
+            if attempts.seq_cst().fetch_add(1) < failures {
                 Err(io::Error::other("injected reaper startup failure"))
             } else {
                 Self::initialize()
@@ -238,8 +238,7 @@ fn worker_loop(receiver: std::sync::Arc<std::sync::Mutex<Receiver<ReaperOwner>>>
 mod tests {
     use std::io;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::sync::mpsc::sync_channel;
     use std::thread;
     use std::time::Duration;
@@ -310,12 +309,12 @@ mod tests {
             let observed = Arc::clone(&observed);
             thread::Builder::new().spawn(move || {
                 let _ = receiver.lock().unwrap_or_else(|error| error.into_inner()).recv();
-                observed.fetch_add(1, Ordering::SeqCst);
+                observed.seq_cst().fetch_add(1);
             })
         });
 
         assert!(failed.is_err());
-        assert_eq!(exited.load(Ordering::SeqCst), 1, "partial worker must be joined");
+        assert_eq!(exited.load_seq_cst(), 1, "partial worker must be joined");
 
         let recovered = Reaper::initialize().expect("later startup attempt should succeed");
         recovered.shutdown();
@@ -326,7 +325,7 @@ mod tests {
         let attempts = Arc::new(AtomicUsize::new(0));
         let initializer_attempts = Arc::clone(&attempts);
         let reaper = Reaper::with_initializer(move || {
-            if initializer_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+            if initializer_attempts.seq_cst().fetch_add(1) == 0 {
                 Err(io::Error::other("injected first startup failure"))
             } else {
                 Reaper::initialize()
@@ -337,7 +336,7 @@ mod tests {
         let observed = Arc::clone(&cleanups);
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
         let owner = ReaperOwner::new(move || {
-            observed.fetch_add(1, Ordering::SeqCst);
+            observed.seq_cst().fetch_add(1);
             done_tx.send(()).unwrap();
         });
 
@@ -345,9 +344,9 @@ mod tests {
             .handoff(owner)
             .expect_err("the injected first startup attempt must fail");
         assert_eq!(returned.kind, super::HandoffFailureKind::StartFailed);
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(attempts.load_seq_cst(), 1);
         assert_eq!(
-            cleanups.load(Ordering::SeqCst),
+            cleanups.load_seq_cst(),
             0,
             "failed handoff must return the live owner"
         );
@@ -358,8 +357,8 @@ mod tests {
         done_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("the retried owner should complete on the healthy reaper worker");
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        assert_eq!(cleanups.load(Ordering::SeqCst), 1);
+        assert_eq!(attempts.load_seq_cst(), 2);
+        assert_eq!(cleanups.load_seq_cst(), 1);
     }
 
     #[test]
@@ -367,14 +366,14 @@ mod tests {
         let attempts = Arc::new(AtomicUsize::new(0));
         let initializer_attempts = Arc::clone(&attempts);
         let reaper = Reaper::with_initializer(move || {
-            initializer_attempts.fetch_add(1, Ordering::SeqCst);
+            initializer_attempts.seq_cst().fetch_add(1);
             Err(io::Error::other("injected persistent startup failure"))
         });
 
         let cleanups = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&cleanups);
         let owner = ReaperOwner::new(move || {
-            observed.fetch_add(1, Ordering::SeqCst);
+            observed.seq_cst().fetch_add(1);
         });
         let first = reaper.handoff(owner).expect_err("first startup attempt should fail");
         let second = reaper
@@ -383,14 +382,14 @@ mod tests {
 
         assert_eq!(first.kind, super::HandoffFailureKind::StartFailed);
         assert_eq!(second.kind, super::HandoffFailureKind::StartFailed);
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(attempts.load_seq_cst(), 2);
         assert_eq!(
-            cleanups.load(Ordering::SeqCst),
+            cleanups.load_seq_cst(),
             0,
             "each failed handoff must preserve owner ownership"
         );
         second.owner.run_inline();
-        assert_eq!(cleanups.load(Ordering::SeqCst), 1);
+        assert_eq!(cleanups.load_seq_cst(), 1);
     }
 
     #[test]
@@ -525,14 +524,14 @@ mod tests {
         observer.mark_pending();
         let cleanup_observer = observer.clone();
         let owner = ReaperOwner::new(move || {
-            observed.fetch_add(1, Ordering::SeqCst);
+            observed.seq_cst().fetch_add(1);
             cleanup_observer.complete();
         });
         reaper.handoff(owner).expect("reaper should accept owner");
         completed
             .recv_timeout(Duration::from_secs(3))
             .expect("cleanup should signal completion");
-        assert_eq!(released.load(Ordering::SeqCst), 1);
+        assert_eq!(released.load_seq_cst(), 1);
     }
 
     #[test]
@@ -545,12 +544,12 @@ mod tests {
         let observed = Arc::clone(&completed);
         let owner = reaper
             .handoff(ReaperOwner::new(move || {
-                observed.fetch_add(1, Ordering::SeqCst);
+                observed.seq_cst().fetch_add(1);
             }))
             .expect_err("full bounded queue must return the still-owned task");
         assert_eq!(owner.kind, super::HandoffFailureKind::Full);
         let owner = owner.owner;
-        assert_eq!(completed.load(Ordering::SeqCst), 0);
+        assert_eq!(completed.load_seq_cst(), 0);
 
         primary
             .try_recv()
@@ -563,7 +562,7 @@ mod tests {
             .try_recv()
             .expect("retried owner should be retained in the bounded queue")
             .run_inline();
-        assert_eq!(completed.load(Ordering::SeqCst), 1);
+        assert_eq!(completed.load_seq_cst(), 1);
     }
 
     #[test]
@@ -576,14 +575,14 @@ mod tests {
 
         let owner = reaper
             .handoff(ReaperOwner::new(move || {
-                observed.fetch_add(1, Ordering::SeqCst);
+                observed.seq_cst().fetch_add(1);
             }))
             .expect_err("disconnected queue must return cleanup ownership");
         assert_eq!(owner.kind, super::HandoffFailureKind::Disconnected);
         let owner = owner.owner;
-        assert_eq!(completed.load(Ordering::SeqCst), 0);
+        assert_eq!(completed.load_seq_cst(), 0);
         owner.run_inline();
-        assert_eq!(completed.load(Ordering::SeqCst), 1);
+        assert_eq!(completed.load_seq_cst(), 1);
     }
 
     #[test]
@@ -640,14 +639,14 @@ mod tests {
         let cleanup_observer = observer.clone();
         let owner = reaper
             .handoff(ReaperOwner::new(move || {
-                cleanups_by_owner.fetch_add(1, Ordering::SeqCst);
+                cleanups_by_owner.seq_cst().fetch_add(1);
                 cleanup_observer.complete();
             }))
             .expect_err("full queue must retain cleanup ownership with the caller");
         assert_eq!(owner.kind, super::HandoffFailureKind::Full);
         let owner = owner.owner;
 
-        assert_eq!(cleanups.load(Ordering::SeqCst), 0);
+        assert_eq!(cleanups.load_seq_cst(), 0);
         assert!(completed.try_recv().is_err());
 
         owner.run_inline();
@@ -656,7 +655,7 @@ mod tests {
             .expect("inline cleanup should publish completion");
         observer.complete();
 
-        assert_eq!(cleanups.load(Ordering::SeqCst), 1);
+        assert_eq!(cleanups.load_seq_cst(), 1);
         assert!(completed.try_recv().is_err());
         drop(primary);
     }

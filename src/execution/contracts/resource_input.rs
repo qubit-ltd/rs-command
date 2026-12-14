@@ -45,8 +45,7 @@ pub trait ResourceInput: Send {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicBool;
 
     use qubit_operation::GroupOptions;
     use qubit_operation::ManagerOptions;
@@ -64,7 +63,7 @@ mod tests {
 
     impl ResourceInput for LegacyInput {
         fn prepare_files(self: Box<Self>, _scope: &OperationScope) -> Result<PreparedFiles, FilePreparationFailure> {
-            self.0.store(true, Ordering::SeqCst);
+            self.0.store_seq_cst(true);
             Ok(PreparedFiles::new(None, None, None))
         }
     }
@@ -90,6 +89,6 @@ mod tests {
             .unwrap();
 
         assert!(matches!(completion.outcome, OperationOutcome::Succeeded(())));
-        assert!(prepared_legacy.load(Ordering::SeqCst));
+        assert!(prepared_legacy.load_seq_cst());
     }
 }
