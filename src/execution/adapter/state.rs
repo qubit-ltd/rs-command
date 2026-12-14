@@ -486,11 +486,11 @@ impl qubit_operation::OperationControl for AdapterState {
 #[cfg(test)]
 mod activation_failure_tests {
     use std::sync::Arc;
-    use qubit_atomic::atomic::primitive::AtomicBool;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
-        use std::task::Context;
+    use std::task::Context;
     use std::task::Poll;
 
+    use qubit_atomic::atomic::primitive::AtomicBool;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use qubit_operation::ExecutionFailure;
     use qubit_operation::ExternalBindError;
     use qubit_operation::OperationControl;
@@ -910,10 +910,7 @@ mod activation_failure_tests {
         let settlement = snapshot.settlement.expect("pre-start stop should settle");
         assert_eq!(settlement.operation_id, operation_id);
         assert_eq!(settlement.status, qubit_operation::SettlementStatus::Released);
-        assert!(
-            released.load_seq_cst(),
-            "the scheduler reservation must be released"
-        );
+        assert!(released.load_seq_cst(), "the scheduler reservation must be released");
         assert!(
             state.restore().is_none(),
             "activation must transfer the request out of the adapter"
@@ -1625,10 +1622,7 @@ mod activation_failure_tests {
         );
         assert_eq!(failure.owner.summary(), "test recovery owner");
         drop(failure);
-        assert!(
-            dropped.load_seq_cst(),
-            "dropping the returned owner must release it"
-        );
+        assert!(dropped.load_seq_cst(), "dropping the returned owner must release it");
     }
 
     #[test]

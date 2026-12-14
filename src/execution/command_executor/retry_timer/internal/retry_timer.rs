@@ -6,11 +6,13 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 //! Shared bounded queue for asynchronous retry timer messages.
+use std::sync::Arc;
+
+use qubit_atomic::atomic::primitive::AtomicUsize;
+
 use super::retry_timer_failure::RetryTimerFailure;
 use super::retry_timer_message::RetryTimerMessage;
 use super::retry_timer_permit::RetryTimerPermit;
-use qubit_atomic::atomic::primitive::AtomicUsize;
-use std::sync::Arc;
 
 /// Schedules retry messages under one quota shared by the channel and worker.
 pub(super) struct RetryTimer {

@@ -32,6 +32,7 @@ impl fmt::Debug for ScheduledJob {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
     use qubit_atomic::atomic::primitive::AtomicBool;
 
     use super::ScheduledJob;

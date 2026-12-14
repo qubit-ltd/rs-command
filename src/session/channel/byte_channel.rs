@@ -212,7 +212,8 @@ impl ByteChannel {
         let available = CHANNEL_CAPACITY - s.bytes.len();
         if available == 0 {
             register(&mut s.write_waker, cx.waker());
-            // Recheck after registration while holding the same lock as consumers.
+            // Recheck after registration while holding the same lock as
+            // consumers.
             if s.bytes.len() == CHANNEL_CAPACITY && !s.reader_gone && !s.writer_closed {
                 return Poll::Pending;
             }
@@ -476,8 +477,8 @@ fn wake(w: Option<Waker>) {
 mod tests {
     use std::io;
     use std::sync::Arc;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
 
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use qubit_io::AsyncInput;
 
     use super::ByteChannel;
@@ -1200,7 +1201,8 @@ mod tests {
         ));
         assert_eq!(&stdout[..3], b"abc");
         assert_eq!(&stderr[..2], b"de");
-        // Further output is discarded and reported without blocking the pipe drainer.
+        // Further output is discarded and reported without blocking the pipe
+        // drainer.
         channels.bridge.write_stdout(b"later").unwrap();
         assert!(channels.bridge.output_budget_exceeded());
         assert!(channels.bridge.stdout_incomplete());

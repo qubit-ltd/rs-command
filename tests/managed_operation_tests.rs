@@ -793,7 +793,7 @@ fn test_async_wait_future_is_lazy_and_cancelled_waiter_is_removed() {
     fn block_on<F: Future>(future: F) -> F::Output {
         let w = Waker::from(Arc::new(ThreadWake(thread::current())));
         let mut cx = Context::from_waker(&w);
-        let mut f = Box::pin(future);
+        let mut f = std::pin::pin!(future);
         loop {
             if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
                 return v;
@@ -877,7 +877,7 @@ fn test_async_submission_entry_points_complete_and_settle() {
     fn block_on<F: Future>(future: F) -> F::Output {
         let waker = Waker::from(Arc::new(ThreadWake(thread::current())));
         let mut context = Context::from_waker(&waker);
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         loop {
             if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
                 return output;

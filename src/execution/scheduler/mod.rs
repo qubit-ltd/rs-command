@@ -21,9 +21,10 @@ pub(in crate::execution) use wait_outcome::WaitOutcome;
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::task::Wake;
     use std::task::Waker;
+
+    use qubit_atomic::atomic::primitive::AtomicUsize;
 
     use super::BoundedScheduler;
     use crate::execution::CommandExecutionConfig;

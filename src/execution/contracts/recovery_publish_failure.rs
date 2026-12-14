@@ -35,6 +35,7 @@ impl std::fmt::Debug for RecoveryPublishFailure {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
     use qubit_atomic::atomic::primitive::AtomicUsize;
 
     use super::RecoveryPublishFailure;

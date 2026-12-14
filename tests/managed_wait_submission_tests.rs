@@ -52,7 +52,7 @@ fn block_on_wait<F: std::future::Future>(future: F) -> F::Output {
 
     let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
     let mut context = Context::from_waker(&waker);
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     loop {
         if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
             return value;
@@ -867,7 +867,7 @@ fn test_scoped_wait_api_entry_points_complete_and_settle() {
     fn block_on<F: Future>(future: F) -> F::Output {
         let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
         let mut context = Context::from_waker(&waker);
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         loop {
             if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
                 return value;
@@ -978,7 +978,7 @@ fn test_async_owned_wait_submission_resumes_after_capacity_release() {
     fn block_on<F: Future>(future: F) -> F::Output {
         let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
         let mut context = Context::from_waker(&waker);
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         loop {
             if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
                 return value;
@@ -1046,7 +1046,7 @@ fn test_async_wait_submissions_report_closed_after_shutdown_wakes_waiters() {
 
     let executor = new_executor();
     let mut first = occupying_command(&executor);
-    let mut waiting = Box::pin(executor.submit_wait(
+    let mut waiting = std::pin::pin!(executor.submit_wait(
         CommandRunner::without_timeout(),
         Command::new("sh").arg("-c").arg("printf should-not-run"),
         Default::default(),
@@ -1067,7 +1067,7 @@ fn test_async_wait_submissions_report_closed_after_shutdown_wakes_waiters() {
 
     let executor = new_executor();
     let mut first = occupying_command(&executor);
-    let mut waiting = Box::pin(executor.submit_wait_resources(
+    let mut waiting = std::pin::pin!(executor.submit_wait_resources(
         CommandRunner::without_timeout(),
         Command::new("sh").arg("-c").arg("printf should-not-run"),
         CommandResourceRunOptions::new(),
@@ -1139,7 +1139,7 @@ fn test_async_resource_wait_returns_closed_after_manager_busy() {
     let mut input = tempfile::tempfile().unwrap();
     input.write_all(b"async-preserve-on-manager-busy-close").unwrap();
     input.rewind().unwrap();
-    let mut waiting = Box::pin(executor.submit_wait_resources(
+    let mut waiting = std::pin::pin!(executor.submit_wait_resources(
         CommandRunner::without_timeout(),
         Command::new("sh").arg("-c").arg("cat"),
         CommandResourceRunOptions::new().stdin_file(input),
@@ -1193,7 +1193,7 @@ fn test_async_standard_wait_returns_closed_after_manager_busy() {
 
     let (_, executor) = new_manager_busy_executor();
     let (release_tx, busy_operation) = hold_executor_manager_group(&executor);
-    let mut waiting = Box::pin(executor.submit_wait(
+    let mut waiting = std::pin::pin!(executor.submit_wait(
         CommandRunner::without_timeout(),
         Command::new("sh").arg("-c").arg("printf should-not-run"),
         Default::default(),
@@ -1238,7 +1238,7 @@ fn test_executor_shutdown_with_panicking_capacity_waker_still_closes_manager_gro
 
     let (_, executor) = new_manager_busy_executor();
     let (release_tx, busy_operation) = hold_executor_manager_group(&executor);
-    let mut waiting = Box::pin(executor.submit_wait(
+    let mut waiting = std::pin::pin!(executor.submit_wait(
         CommandRunner::without_timeout(),
         Command::new("sh").arg("-c").arg("printf should-not-run"),
         Default::default(),
@@ -1296,7 +1296,7 @@ fn test_scoped_async_waits_return_closed_after_manager_busy() {
     fn block_on<F: Future>(future: F) -> F::Output {
         let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
         let mut context = Context::from_waker(&waker);
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         loop {
             if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
                 return value;
@@ -1397,7 +1397,7 @@ fn test_scoped_async_resource_wait_returns_closed_after_shutdown() {
     fn block_on<F: Future>(future: F) -> F::Output {
         let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
         let mut context = Context::from_waker(&waker);
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         loop {
             if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
                 return value;
@@ -1498,7 +1498,7 @@ fn test_scoped_async_standard_wait_returns_closed_after_shutdown() {
     fn block_on<F: Future>(future: F) -> F::Output {
         let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
         let mut context = Context::from_waker(&waker);
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         loop {
             if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
                 return value;
@@ -1590,7 +1590,7 @@ fn test_scoped_async_resource_wait_returns_owned_input_for_foreign_scope() {
     fn block_on<F: Future>(future: F) -> F::Output {
         let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
         let mut context = Context::from_waker(&waker);
-        let mut future = Box::pin(future);
+        let mut future = std::pin::pin!(future);
         loop {
             if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
                 return value;

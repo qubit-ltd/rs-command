@@ -103,7 +103,8 @@ fn supervisor_probe() {
             let child = command.spawn().expect("residual child should start");
             wait_for_file(&control.join("descendant.ready"), Duration::from_secs(5))
                 .expect("residual fixture direct and descendant processes should become ready");
-            // This fixture deliberately leaves a child for the outer boundary to detect.
+            // This fixture deliberately leaves a child for the outer boundary
+            // to detect.
             std::mem::forget(child);
         }
         _ => panic!("unknown supervisor probe mode"),

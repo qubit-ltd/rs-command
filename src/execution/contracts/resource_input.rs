@@ -45,8 +45,8 @@ pub trait ResourceInput: Send {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use qubit_atomic::atomic::primitive::AtomicBool;
 
+    use qubit_atomic::atomic::primitive::AtomicBool;
     use qubit_operation::GroupOptions;
     use qubit_operation::ManagerOptions;
     use qubit_operation::OperationManager;

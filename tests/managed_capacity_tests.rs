@@ -10,14 +10,14 @@ use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
 use std::sync::Arc;
-use qubit_atomic::atomic::primitive::AtomicU64;
-use qubit_atomic::atomic::primitive::AtomicUsize;
 use std::sync::mpsc;
 use std::task::Wake;
 use std::task::Waker;
 use std::time::Duration;
 use std::time::Instant;
 
+use qubit_atomic::atomic::primitive::AtomicU64;
+use qubit_atomic::atomic::primitive::AtomicUsize;
 use qubit_command::Command;
 use qubit_command::CommandExecutionConfig as PublicCommandExecutionConfig;
 use qubit_command::CommandExecutor;

@@ -137,8 +137,6 @@ mod tests {
     use std::io::Read;
     use std::sync::Arc;
     use std::sync::Mutex;
-    use qubit_atomic::atomic::primitive::AtomicBool;
-    use qubit_atomic::atomic::primitive::AtomicU64;
     #[cfg(unix)]
     use std::task::Waker;
     use std::thread;
@@ -147,6 +145,8 @@ mod tests {
     #[cfg(unix)]
     use std::time::Instant;
 
+    use qubit_atomic::atomic::primitive::AtomicBool;
+    use qubit_atomic::atomic::primitive::AtomicU64;
     use qubit_operation::StopReason;
 
     use super::StartGate;

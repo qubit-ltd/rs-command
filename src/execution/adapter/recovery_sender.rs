@@ -7,9 +7,10 @@
 // =============================================================================
 
 use std::sync::Arc;
-use qubit_atomic::atomic::primitive::AtomicUsize;
 use std::sync::mpsc::SyncSender;
 use std::sync::mpsc::TrySendError;
+
+use qubit_atomic::atomic::primitive::AtomicUsize;
 
 use super::RecoveryItem;
 

@@ -6,6 +6,7 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 use std::sync::Arc;
+
 use qubit_atomic::atomic::primitive::AtomicBool;
 
 /// A one-shot cancellation handle for a running

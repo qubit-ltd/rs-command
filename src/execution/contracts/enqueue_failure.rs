@@ -36,6 +36,7 @@ impl fmt::Debug for EnqueueFailure {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
     use qubit_atomic::atomic::primitive::AtomicBool;
 
     use super::EnqueueFailure;

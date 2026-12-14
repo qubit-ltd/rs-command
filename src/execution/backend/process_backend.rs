@@ -42,10 +42,10 @@ fn schedule_recovery_transfer(
     sink: Arc<dyn FactSink>,
     mut owner: Box<dyn RecoveryOwner>,
 ) -> Result<(), Box<dyn RecoveryOwner>> {
-    // Keep the rejected owner in this bounded per-operation frame. Its reservation
-    // remains held, and the backend worker retries only the nonblocking store
-    // transfer; it never runs cleanup. The scheduler's active-operation bound
-    // therefore also bounds these retained frames.
+    // Keep the rejected owner in this bounded per-operation frame. Its
+    // reservation remains held, and the backend worker retries only the
+    // nonblocking store transfer; it never runs cleanup. The scheduler's
+    // active-operation bound therefore also bounds these retained frames.
     let mut retry = 0_u32;
     loop {
         match sink.retain_recovery_owner(owner) {
@@ -504,7 +504,8 @@ fn finish_backend_tail(
     }
     if let Some(owner) = local_cleanup_owner {
         // The outcome is already visible. Run retained cleanup on this bounded
-        // backend worker before releasing the scope and publishing release facts.
+        // backend worker before releasing the scope and publishing release
+        // facts.
         owner.run_inline();
     }
     drop(session_bridge);
@@ -639,14 +640,14 @@ mod tests {
     use std::sync::Condvar;
     use std::sync::Mutex;
     #[cfg(unix)]
-    use qubit_atomic::atomic::primitive::AtomicBool;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
-    #[cfg(unix)]
     use std::sync::mpsc;
     #[cfg(unix)]
     use std::task::Waker;
     use std::time::Duration;
 
+    #[cfg(unix)]
+    use qubit_atomic::atomic::primitive::AtomicBool;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     #[cfg(unix)]
     use qubit_operation::ClockDomainId;
     #[cfg(unix)]
@@ -2957,7 +2958,8 @@ mod tests {
         }
         worker_guard.release_gate();
         operation.wait_settlement().unwrap();
-        // Settlement can become visible before the worker drops its reservation.
+        // Settlement can become visible before the worker drops its
+        // reservation.
         worker_guard.join_one();
         let snapshot = qubit_operation::OperationControl::snapshot(&*adapter_state);
         assert!(snapshot.input_released);
@@ -3153,11 +3155,7 @@ mod tests {
         });
         let owner =
             schedule_recovery_transfer(sink_port, owner).expect_err("disconnected store must return owner to backend");
-        assert_eq!(
-            sink.attempts.load_seq_cst(),
-            1,
-            "disconnect is not retried as capacity"
-        );
+        assert_eq!(sink.attempts.load_seq_cst(), 1, "disconnect is not retried as capacity");
 
         let manager = OperationManager::new(Default::default()).unwrap();
         let mut operation = manager

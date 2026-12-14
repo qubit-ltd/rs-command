@@ -111,7 +111,8 @@ pub(super) fn wait_output_readiness(fd: OutputFd, cancellation: &IoCancellationT
             return Ok(OutputReadiness::Cancelled);
         }
         let mut available = 0u32;
-        // SAFETY: the handle is owned by the output reader and outlives this wait.
+        // SAFETY: the handle is owned by the output reader and outlives this
+        // wait.
         let result = unsafe {
             PeekNamedPipe(
                 fd,

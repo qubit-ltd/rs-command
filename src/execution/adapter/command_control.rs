@@ -245,12 +245,12 @@ impl OperationControl for CommandControl {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
-        use std::task::Context;
+    use std::task::Context;
     use std::task::Poll;
     use std::task::Wake;
     use std::task::Waker;
 
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use qubit_operation::ChildFailureSummary;
     use qubit_operation::ChildOutcomeKind;
     use qubit_operation::ChildOutcomeSummary;

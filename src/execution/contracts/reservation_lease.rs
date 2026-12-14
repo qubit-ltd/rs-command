@@ -51,6 +51,7 @@ impl Drop for ReservationLease {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
     use qubit_atomic::atomic::primitive::AtomicUsize;
 
     use super::ReservationLease;

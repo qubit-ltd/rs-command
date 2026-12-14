@@ -138,6 +138,7 @@ pub(crate) trait OutputEndpointState: Send + Sync {
 mod tests {
     use std::io;
     use std::sync::Mutex;
+
     use qubit_atomic::atomic::primitive::AtomicBool;
 
     use super::SessionBridge;

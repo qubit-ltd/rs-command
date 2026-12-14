@@ -116,7 +116,12 @@ impl Write for CountedFileWriter {
     }
 }
 
-struct ReadEntry(File, mpsc::Sender<ProbeEvent>, Arc<qubit_atomic::atomic::primitive::AtomicBool>, bool);
+struct ReadEntry(
+    File,
+    mpsc::Sender<ProbeEvent>,
+    Arc<qubit_atomic::atomic::primitive::AtomicBool>,
+    bool,
+);
 
 impl Read for ReadEntry {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -137,7 +142,11 @@ impl Read for ReadEntry {
 
 struct TeeEntry(File, mpsc::Sender<ProbeEvent>);
 
-struct StdinWriteEntry(File, mpsc::Sender<ProbeEvent>, Arc<qubit_atomic::atomic::primitive::AtomicBool>);
+struct StdinWriteEntry(
+    File,
+    mpsc::Sender<ProbeEvent>,
+    Arc<qubit_atomic::atomic::primitive::AtomicBool>,
+);
 
 impl Write for StdinWriteEntry {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {

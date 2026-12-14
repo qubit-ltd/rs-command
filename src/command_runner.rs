@@ -268,6 +268,958 @@ fn file_preparation_error(
     )
 }
 
+/// Default one-mebibyte in-memory capture limit applied to each output stream.
+///
+/// Use [`CommandRunner::max_output_bytes`] to select a different per-stream
+/// limit or [`CommandRunner::unbounded_output`] to opt out explicitly.
+pub const DEFAULT_MAX_OUTPUT_BYTES_PER_STREAM: usize = 1024 * 1024;
+
+/// Runs external commands and captures their output.
+///
+/// `CommandRunner` runs one [`Command`] synchronously on the caller thread and
+/// returns captured process output. The configured timeout begins after the
+/// child process is spawned. The runner always preserves raw output bytes up
+/// to the configured per-stream limits. By default, each stream is limited to
+/// [`DEFAULT_MAX_OUTPUT_BYTES_PER_STREAM`] and successful commands with
+/// truncated output are rejected. Use
+/// [`CommandRunner::fail_on_output_truncation`] to accept truncated output or
+/// [`CommandRunner::unbounded_output`] to remove the per-stream memory limits.
+/// Use [`CommandOutput::stdout_text`] and [`CommandOutput::stderr_text`] for
+/// strict UTF-8 text, or [`CommandOutput::stdout_lossy_text`] and
+/// [`CommandOutput::stderr_lossy_text`] when invalid UTF-8 should be replaced.
+/// Cancellation or total-output-budget monitoring without a timeout polls at
+/// a fixed 10 ms interval. With a timeout, each wait is capped by the lesser
+/// of the adaptive 1–10 ms interval and the remaining timeout. These timed
+/// waits use a backend that must progress independently while this thread is
+/// parked. With no timeout, cancellation, or total budget, legacy execution
+/// uses adaptive 1–10 ms polling.
+/// The runner polls completed stdout/stderr readers while waiting for the child
+/// and for inherited output pipes after child exit. If a read failure is
+/// observed before another terminal event, the runner stops the child; after
+/// successful termination it returns the collector's original
+/// `ReadOutputFailed` error with retained partial output. If termination fails,
+/// the process-control error remains primary and reader errors remain cleanup
+/// details. An earlier tee write failure on that stream remains primary
+/// under the existing collector ordering. Budget, child-wait, cancellation,
+/// timeout, and clock events keep their existing priority once selected. With
+/// no timeout, cancellation, or total budget, the runner uses an adaptive
+/// 1–10 ms polling sleep and
+/// stops only the direct child; a reader failure does not by itself enable
+/// process-tree management. A read failure observed before the deadline can
+/// change a previous `TimedOut` result into `ReadOutputFailed`. Check the
+/// primary error, cleanup failures, and stream-completeness flags when using
+/// partial output. Process termination and ordinary-file I/O are not
+/// hard-deadline operations.
+///
+/// # Examples
+///
+/// ```rust
+/// use qubit_command::{Command, CommandRunner};
+///
+/// let output = CommandRunner::without_timeout()
+///     .run(Command::new("rustc").arg("--version"))
+///     .expect("rustc should run");
+/// assert!(!output.stdout().is_empty());
+/// ```
+#[derive(Clone)]
+#[must_use]
+pub struct CommandRunner {
+    /// Maximum duration allowed for each command.
+    timeout: Option<Duration>,
+    /// Monotonic timer used for timeout measurement and blocking sleeps.
+    timer: Arc<dyn Timer>,
+    /// Default working directory used when a command does not override it.
+    working_directory: Option<PathBuf>,
+    /// Exit codes treated as successful.
+    success_exit_codes: Vec<i32>,
+    /// Whether command execution logs are disabled.
+    disable_logging: bool,
+    /// Whether successful commands fail when captured output is truncated.
+    fail_on_output_truncation: bool,
+    /// Immutable redaction policy used for command diagnostics and logs.
+    diagnostic_redaction_policy: RedactionPolicy,
+    /// Maximum stdout bytes retained in memory.
+    max_stdout_bytes: Option<usize>,
+    /// Maximum stderr bytes retained in memory.
+    max_stderr_bytes: Option<usize>,
+    /// Optional combined stdout/stderr hard budget.
+    max_total_output_bytes: Option<u64>,
+}
+
+impl fmt::Debug for CommandRunner {
+    /// Formats runner configuration without requiring a debug timer object.
+    ///
+    /// # Parameters
+    ///
+    /// * `formatter` - Destination formatter.
+    ///
+    /// # Returns
+    ///
+    /// Formatting result after rendering redacted path configuration.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CommandRunner")
+            .field("timeout", &self.timeout)
+            .field("timer", &"<dyn Timer>")
+            .field(
+                "working_directory",
+                &self.working_directory.as_ref().map(|_| REDACTED_PATH),
+            )
+            .field("success_exit_codes", &self.success_exit_codes)
+            .field("disable_logging", &self.disable_logging)
+            .field("fail_on_output_truncation", &self.fail_on_output_truncation)
+            .field("diagnostic_redaction_policy", &self.diagnostic_redaction_policy)
+            .field("max_stdout_bytes", &self.max_stdout_bytes)
+            .field("max_stderr_bytes", &self.max_stderr_bytes)
+            .field("max_total_output_bytes", &self.max_total_output_bytes)
+            .finish()
+    }
+}
+
+impl CommandRunner {
+    /// Creates a command runner with explicit timeout handling configuration.
+    ///
+    /// # Parameters
+    ///
+    /// * `timeout` - Optional duration after which a running command is timed
+    ///   out.
+    #[inline]
+    fn with_optional_timeout(timeout: Option<Duration>) -> Self {
+        Self {
+            timeout,
+            timer: Arc::new(StdTimer::new()),
+            working_directory: None,
+            success_exit_codes: vec![0],
+            disable_logging: false,
+            fail_on_output_truncation: true,
+            diagnostic_redaction_policy: Redactor::application_default().policy().clone(),
+            max_stdout_bytes: Some(DEFAULT_MAX_OUTPUT_BYTES_PER_STREAM),
+            max_stderr_bytes: Some(DEFAULT_MAX_OUTPUT_BYTES_PER_STREAM),
+            max_total_output_bytes: None,
+        }
+    }
+
+    /// Creates a command runner with a post-spawn timeout.
+    ///
+    /// # Parameters
+    ///
+    /// * `timeout` - Maximum duration allowed after the child process starts.
+    ///
+    /// # Returns
+    ///
+    /// A runner that uses a timeout and inherits default command policies.
+    #[inline]
+    pub fn new(timeout: Duration) -> Self {
+        Self::with_optional_timeout(Some(timeout))
+    }
+
+    /// Creates a command runner with timeout handling disabled.
+    ///
+    /// # Returns
+    ///
+    /// A runner that performs no timeout checks and inherits default command
+    /// policies.
+    #[inline]
+    pub fn without_timeout() -> Self {
+        Self::with_optional_timeout(None)
+    }
+
+    /// Returns the configured timeout.
+    ///
+    /// # Returns
+    ///
+    /// `Some(duration)` when timeout handling is enabled, otherwise `None`.
+    #[inline]
+    pub const fn configured_timeout(&self) -> Option<Duration> {
+        self.timeout
+    }
+
+    /// Runs a command with default per-run options.
+    ///
+    /// # Parameters
+    ///
+    /// * `command` - Structured command to run.
+    ///
+    /// # Returns
+    ///
+    /// Captured output when the process exits with a configured success code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError`] when command preparation, spawning, waiting,
+    /// output collection, timeout handling, cancellation, output truncation,
+    /// or exit-status validation fails.
+    pub fn run(&self, command: Command) -> Result<CommandOutput, CommandError> {
+        self.run_with(command, CommandRunOptions::new())
+    }
+
+    /// Runs a command with explicit per-run options.
+    ///
+    /// # Parameters
+    ///
+    /// * `command` - Structured command to run.
+    /// * `options` - Per-run cancellation and tee destinations.
+    ///
+    /// # Returns
+    ///
+    /// Captured output when the process exits with a configured success code.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CommandError`] with kind
+    /// [`CommandErrorKind::CancelledBeforeStart`](crate::CommandErrorKind::CancelledBeforeStart)
+    /// when a configured
+    /// cancellation handle has already been requested before command
+    /// preparation, and maps all process, I/O, and timeout failures as
+    /// described by [`CommandRunner::run`].
+    pub fn run_with(&self, command: Command, options: CommandRunOptions) -> Result<CommandOutput, CommandError> {
+        self.run_with_tree_policy(command, options, RunTreePolicy::default())
+    }
+
+    /// Runs a command with an explicit process-tree policy for managed callers.
+    ///
+    /// # Parameters
+    ///
+    /// * `command` - Structured command to execute.
+    /// * `options` - Per-run cancellation and output configuration.
+    /// * `tree_policy` - Managed process and resource ownership supplied by the
+    ///   executor.
+    ///
+    /// # Returns
+    ///
+    /// Captured output when the process exits with a configured success code.
+    ///
+    /// # Errors
+    ///
+    /// Returns the command failure with captured output and cleanup failures.
+    pub(crate) fn run_with_tree_policy(
+        &self,
+        command: Command,
+        options: CommandRunOptions,
+        tree_policy: RunTreePolicy<'_>,
+    ) -> Result<CommandOutput, CommandError> {
+        let RunTreePolicy {
+            managed_policy,
+            start_gate,
+            prepared_files,
+            file_scope,
+            capacity_lease,
+            reaper_observer,
+            session_bridge,
+            operation_context,
+            #[cfg(test)]
+            test_startup_abort,
+            #[cfg(test)]
+            test_runtime_uncertain,
+        } = tree_policy;
+        #[cfg(not(any(unix, windows)))]
+        if managed_policy == Some(ProcessTreePolicy::Managed) {
+            let diagnostic = command.display_command(&self.diagnostic_redaction_policy);
+            return Err(spawn_failed(
+                &diagnostic,
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "managed process-tree termination is unsupported on this platform",
+                ),
+            ));
+        }
+        let CommandRunOptionsParts {
+            cancellation,
+            stdout_file,
+            stderr_file,
+            process_tree_policy: ignored_managed_policy,
+        } = options.into_parts();
+        let _ = ignored_managed_policy;
+        if let Some(gate) = start_gate.as_ref() {
+            gate.observe_external_cancellation();
+        }
+
+        let prepared = match self.prepare_command_for_run(
+            command,
+            cancellation.as_ref(),
+            stdout_file.as_deref(),
+            stderr_file.as_deref(),
+            session_bridge.is_some(),
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                if error.kind() == CommandErrorKind::CancelledBeforeStart
+                    && let Some(gate) = start_gate.as_ref()
+                {
+                    gate.observe_external_cancellation();
+                }
+                return Err(if prepared_files.is_some() {
+                    error.into_file_preparation_failure(crate::FilePreparationStage::Validation)
+                } else {
+                    error
+                });
+            }
+        };
+        if cancellation.as_ref().is_some_and(CommandCancellation::is_cancelled) {
+            if let Some(gate) = start_gate.as_ref() {
+                gate.observe_external_cancellation();
+            }
+            return Err(CommandError::from_reason(
+                prepared.command_text,
+                CommandErrorReason::CancelledBeforeStart,
+                None,
+            ));
+        }
+        if let Some(files) = prepared_files.as_ref() {
+            validate_prepared_files(&prepared.command_text, files, &prepared)
+                .map_err(|error| error.into_file_preparation_failure(crate::FilePreparationStage::Validation))?;
+        }
+        let _start_permit = match start_gate {
+            Some(ref gate) => match gate.authorize() {
+                Some(permit) => Some(permit),
+                None => {
+                    return Err(CommandError::from_reason(
+                        prepared.command_text,
+                        CommandErrorReason::CancelledBeforeStart,
+                        None,
+                    ));
+                }
+            },
+            None => None,
+        };
+        if let Some(gate) = start_gate.as_ref() {
+            gate.observe_external_cancellation();
+        }
+        if let Some(context) = operation_context.as_ref()
+            && context.is_expired()
+        {
+            if let Some(gate) = start_gate.as_ref() {
+                gate.request_stop(qubit_operation::StopReason::Timeout);
+            }
+            context.request_stop(qubit_operation::StopReason::Timeout);
+            return Err(CommandError::from_reason(
+                prepared.command_text,
+                CommandErrorReason::CancelledBeforeStart,
+                None,
+            ));
+        }
+        let command_diagnostic = prepared.command_text.clone();
+        let mut committed = prepared.commit_with_managed_files(prepared_files.as_ref())?;
+        if let Some(files) = prepared_files.as_ref() {
+            apply_prepared_files(&command_diagnostic, files, &mut committed, file_scope)?;
+        }
+        let CommittedCommand {
+            command_text,
+            process_command,
+            stdin_bytes,
+            stdout_tee,
+            stderr_tee,
+        } = committed;
+
+        if !self.disable_logging {
+            log::debug!("Running command: {command_text}");
+        }
+
+        let manage_process_tree = managed_policy == Some(ProcessTreePolicy::Managed)
+            || (managed_policy != Some(ProcessTreePolicy::DirectChild)
+                && (self.timeout.is_some() || cancellation.is_some() || self.max_total_output_bytes.is_some()));
+        let child_process = match spawn_child(process_command, manage_process_tree) {
+            Ok(child_process) => child_process,
+            Err(source) => return Err(spawn_failed(&command_text, source)),
+        };
+        let mut starting_command = StartingCommand::new_managed(
+            &command_text,
+            child_process,
+            capacity_lease,
+            reaper_observer,
+            session_bridge.clone(),
+        );
+        #[cfg(test)]
+        if let Some(error) = test_startup_abort {
+            return Err(starting_command.abort_managed(error));
+        }
+        let total_budget = self
+            .max_total_output_bytes
+            .map(|limit| TotalOutputBudget::new(limit, self.max_stdout_bytes, self.max_stderr_bytes))
+            .map(Arc::new);
+        let started_at = self.timer.clock().now();
+
+        let stdin_writer = match write_stdin_session(
+            &command_text,
+            starting_command.child_process(),
+            stdin_bytes,
+            session_bridge.clone(),
+        ) {
+            Ok(value) => value,
+            Err(error) => return Err(starting_command.abort_managed(error)),
+        };
+        starting_command.set_stdin_writer(stdin_writer);
+
+        let stdout = match take_output_pipe(&command_text, OutputStream::Stdout, || {
+            starting_command.child_process().stdout().take()
+        }) {
+            Ok(value) => value,
+            Err(error) => return Err(starting_command.abort_managed(error)),
+        };
+        let stderr = match take_output_pipe(&command_text, OutputStream::Stderr, || {
+            starting_command.child_process().stderr().take()
+        }) {
+            Ok(value) => value,
+            Err(error) => return Err(starting_command.abort_managed(error)),
+        };
+        let stdout_reader = match start_output_reader(&command_text, OutputStream::Stdout, || {
+            read_output_stream(stdout, {
+                let mut options =
+                    OutputCaptureOptions::new(self.max_stdout_bytes, stdout_tee.map(FileTee::into_output_tee));
+                if let Some(bridge) = session_bridge.as_ref() {
+                    options = options.with_session_bridge(Arc::clone(bridge), OutputStream::Stdout);
+                }
+                if let Some(budget) = total_budget.as_ref() {
+                    options.with_total_budget(Arc::clone(budget), OutputStream::Stdout)
+                } else {
+                    options
+                }
+            })
+        }) {
+            Ok(value) => value,
+            Err(error) => return Err(starting_command.abort_managed(error)),
+        };
+        starting_command.set_stdout_reader(stdout_reader);
+        let stderr_reader = match start_output_reader(&command_text, OutputStream::Stderr, || {
+            read_output_stream(stderr, {
+                let mut options =
+                    OutputCaptureOptions::new(self.max_stderr_bytes, stderr_tee.map(FileTee::into_output_tee));
+                if let Some(bridge) = session_bridge.as_ref() {
+                    options = options.with_session_bridge(Arc::clone(bridge), OutputStream::Stderr);
+                }
+                if let Some(budget) = total_budget.as_ref() {
+                    options.with_total_budget(Arc::clone(budget), OutputStream::Stderr)
+                } else {
+                    options
+                }
+            })
+        }) {
+            Ok(value) => value,
+            Err(error) => return Err(starting_command.abort_managed(error)),
+        };
+        starting_command.set_stderr_reader(stderr_reader);
+        if let Err(source) = self.timer.clock().now().duration_since(started_at) {
+            let error =
+                CommandError::from_reason(command_text.clone(), CommandErrorReason::TimeFailed { source }, None);
+            return Err(starting_command.abort_managed(error));
+        }
+
+        let finished_start = starting_command.finish();
+        let child_process = finished_start.child_process;
+        let command_io = finished_start
+            .io
+            .with_session_bridge(finished_start.session_bridge.clone());
+        let finished = RunningCommand::new_with_reaper(
+            command_text,
+            child_process,
+            command_io,
+            started_at,
+            Arc::clone(&self.timer),
+            RunningCommandResources {
+                cancellation_token: cancellation,
+                operation_cancellation_token: start_gate.as_ref().map(|gate| gate.cancellation()),
+                start_gate: start_gate.clone(),
+                total_budget,
+                capacity_lease: finished_start.capacity_lease,
+                reaper_observer: finished_start.reaper_observer,
+                session_bridge: finished_start.session_bridge,
+                operation_context,
+            },
+        );
+        #[cfg(test)]
+        if test_runtime_uncertain {
+            return Err(finished.force_uncertain_handoff_for_test());
+        }
+        let finished = finished.wait_for_completion(self.timeout)?;
+        let FinishedCommand { command_text, output } = finished;
+
+        if output
+            .exit_code()
+            .is_some_and(|exit_code| self.success_exit_codes.contains(&exit_code))
+        {
+            if self.fail_on_output_truncation && (output.stdout_truncated() || output.stderr_truncated()) {
+                if !self.disable_logging {
+                    log::debug!(
+                        "Finished command `{}` with truncated output in {:?}.",
+                        command_text,
+                        output.elapsed()
+                    );
+                }
+                return Err(CommandError::from_reason(
+                    command_text,
+                    CommandErrorReason::OutputTruncated,
+                    Some(Box::new(output)),
+                ));
+            }
+            if !self.disable_logging {
+                log::debug!("Finished command `{}` in {:?}.", command_text, output.elapsed());
+            }
+            Ok(output)
+        } else {
+            if !self.disable_logging {
+                log::debug!("Command `{}` exited with code {:?}.", command_text, output.exit_code());
+            }
+            Err(CommandError::from_reason(
+                command_text,
+                CommandErrorReason::UnexpectedExit {
+                    exit_code: output.exit_code(),
+                    expected: self.success_exit_codes.clone(),
+                },
+                Some(Box::new(output)),
+            ))
+        }
+    }
+
+    /// Returns the configured monotonic timer.
+    ///
+    /// # Returns
+    ///
+    /// Timer used for elapsed measurement and blocking sleeps during timeout,
+    /// cancellation, or total-output-budget monitoring.
+    #[must_use]
+    #[inline]
+    pub fn configured_timer(&self) -> &dyn Timer {
+        self.timer.as_ref()
+    }
+
+    /// Replaces the monotonic timer used for elapsed measurement and blocking
+    /// sleeps during timeout, cancellation, or total-output-budget monitoring.
+    ///
+    /// Command execution waits on this timer synchronously. Its backend must
+    /// therefore make progress independently of the caller thread, including
+    /// when a total output budget is the only monitoring policy. In particular,
+    /// do not use a Tokio timer whose only driver is the same
+    /// current-thread runtime that calls [`Self::run`].
+    ///
+    /// # Parameters
+    ///
+    /// * `timer` - Timer whose clock measures elapsed command time.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub fn timer(mut self, timer: Arc<dyn Timer>) -> Self {
+        self.timer = timer;
+        self
+    }
+
+    /// Returns the default working directory.
+    ///
+    /// # Returns
+    ///
+    /// `Some(path)` when a default working directory is configured, otherwise
+    /// `None` to inherit the current process working directory.
+    #[inline]
+    pub fn configured_working_directory(&self) -> Option<&Path> {
+        self.working_directory.as_deref()
+    }
+
+    /// Sets the default working directory.
+    ///
+    /// This directory affects only the child process. Relative stdin and tee
+    /// file paths are resolved from the parent process current working
+    /// directory. To access a file relative to this directory, pass an
+    /// explicitly joined absolute path.
+    ///
+    /// # Type Parameters
+    ///
+    /// * `P` - Path-like value converted into an owned working-directory path.
+    ///
+    /// # Parameters
+    ///
+    /// * `working_directory` - Directory used when a command has no per-command
+    ///   working directory override.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub fn working_directory<P>(mut self, working_directory: P) -> Self
+    where
+        P: Into<PathBuf>,
+    {
+        self.working_directory = Some(working_directory.into());
+        self
+    }
+
+    /// Returns the configured successful exit codes.
+    ///
+    /// # Returns
+    ///
+    /// Borrowed list of exit codes treated as successful.
+    #[must_use]
+    #[inline]
+    pub fn configured_success_exit_codes(&self) -> &[i32] {
+        &self.success_exit_codes
+    }
+
+    /// Sets the only exit code treated as successful.
+    ///
+    /// # Parameters
+    ///
+    /// * `exit_code` - Exit code considered successful.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub fn success_exit_code(mut self, exit_code: i32) -> Self {
+        self.success_exit_codes = vec![exit_code];
+        self
+    }
+
+    /// Sets all exit codes treated as successful.
+    ///
+    /// # Parameters
+    ///
+    /// * `exit_codes` - Exit codes considered successful.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub fn success_exit_codes(mut self, exit_codes: &[i32]) -> Self {
+        self.success_exit_codes = exit_codes.to_vec();
+        self
+    }
+
+    /// Returns whether command lifecycle logging is disabled.
+    ///
+    /// # Returns
+    ///
+    /// `true` when runner lifecycle logs are disabled.
+    #[must_use]
+    #[inline]
+    pub const fn is_logging_disabled(&self) -> bool {
+        self.disable_logging
+    }
+
+    /// Enables or disables command lifecycle logs.
+    ///
+    /// This setting controls the `debug` records emitted when a command starts
+    /// and completes. Cleanup failures that cannot be returned to the caller
+    /// may still be logged at `error` level.
+    ///
+    /// # Parameters
+    ///
+    /// * `disable_logging` - `true` to suppress runner lifecycle logs.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub const fn disable_logging(mut self, disable_logging: bool) -> Self {
+        self.disable_logging = disable_logging;
+        self
+    }
+
+    /// Returns whether truncated output makes a successful command fail.
+    ///
+    /// # Returns
+    ///
+    /// `true` when a successful command returns
+    /// [`CommandErrorKind::OutputTruncated`](crate::CommandErrorKind::OutputTruncated) if either
+    /// captured stream is truncated.
+    #[must_use]
+    #[inline]
+    pub const fn is_output_truncation_failure_enabled(&self) -> bool {
+        self.fail_on_output_truncation
+    }
+
+    /// Enables or disables failure on truncated captured output.
+    ///
+    /// This policy applies only after the process exits with a configured
+    /// success code. Timeout and unexpected-exit errors keep precedence and
+    /// continue to expose their captured output through
+    /// [`CommandError::output`].
+    ///
+    /// # Parameters
+    ///
+    /// * `fail_on_output_truncation` - `true` to reject successful commands
+    ///   when stdout or stderr is truncated in memory.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub const fn fail_on_output_truncation(mut self, fail_on_output_truncation: bool) -> Self {
+        self.fail_on_output_truncation = fail_on_output_truncation;
+        self
+    }
+
+    /// Returns the immutable policy used for command diagnostics and logs.
+    ///
+    /// # Returns
+    ///
+    /// The complete configured diagnostic redaction policy.
+    #[must_use]
+    #[inline]
+    pub const fn configured_diagnostic_redaction_policy(&self) -> &RedactionPolicy {
+        &self.diagnostic_redaction_policy
+    }
+
+    /// Replaces the complete policy used for command diagnostics and logs.
+    ///
+    /// The policy affects runner lifecycle logs and
+    /// [`CommandError::command`]. Standalone [`Command`]
+    /// [`Debug`](std::fmt::Debug) output uses the process-wide global redaction
+    /// configuration because it has no runner context.
+    ///
+    /// # Parameters
+    ///
+    /// * `policy` - Immutable policy snapshot used for diagnostic redaction.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub fn diagnostic_redaction_policy(mut self, policy: RedactionPolicy) -> Self {
+        self.diagnostic_redaction_policy = policy;
+        self
+    }
+
+    /// Returns the configured stdout capture limit.
+    ///
+    /// # Returns
+    ///
+    /// `Some(max_bytes)` when stdout capture is limited, otherwise `None`.
+    #[inline]
+    pub const fn configured_max_stdout_bytes(&self) -> Option<usize> {
+        self.max_stdout_bytes
+    }
+
+    /// Sets the maximum stdout bytes retained in memory.
+    ///
+    /// A per-stream retention limit alone does not stop draining stdout or
+    /// writing to its configured tee file. A total output budget, timeout,
+    /// cancellation, or a pipe read failure can stop collection. A tee write
+    /// failure can leave the tee incomplete while draining continues; a tee
+    /// flush failure can leave it incomplete after the stream was drained.
+    ///
+    /// # Parameters
+    ///
+    /// * `max_bytes` - Maximum number of stdout bytes to retain.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub const fn max_stdout_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_stdout_bytes = Some(max_bytes);
+        self
+    }
+
+    /// Returns the configured stderr capture limit.
+    ///
+    /// # Returns
+    ///
+    /// `Some(max_bytes)` when stderr capture is limited, otherwise `None`.
+    #[inline]
+    pub const fn configured_max_stderr_bytes(&self) -> Option<usize> {
+        self.max_stderr_bytes
+    }
+
+    /// Sets the maximum stderr bytes retained in memory.
+    ///
+    /// A per-stream retention limit alone does not stop draining stderr or
+    /// writing to its configured tee file. A total output budget, timeout,
+    /// cancellation, or a pipe read failure can stop collection. A tee write
+    /// failure can leave the tee incomplete while draining continues; a tee
+    /// flush failure can leave it incomplete after the stream was drained.
+    ///
+    /// # Parameters
+    ///
+    /// * `max_bytes` - Maximum number of stderr bytes to retain.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub const fn max_stderr_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_stderr_bytes = Some(max_bytes);
+        self
+    }
+
+    /// Sets the same in-memory capture limit for stdout and stderr.
+    ///
+    /// # Parameters
+    ///
+    /// * `max_bytes` - Maximum number of bytes retained for each stream.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub const fn max_output_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_stdout_bytes = Some(max_bytes);
+        self.max_stderr_bytes = Some(max_bytes);
+        self
+    }
+
+    /// Limits both captured streams and rejects any truncated result.
+    ///
+    /// This also enables failure on output truncation, overriding a prior
+    /// [`Self::fail_on_output_truncation`] setting. The order of builder calls
+    /// therefore matters. This changes only per-stream retention limits and
+    /// truncation handling; it does not change the combined output budget.
+    ///
+    /// # Parameters
+    ///
+    /// * `max_bytes` - Maximum number of retained bytes for each stream.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub const fn bounded_output(mut self, max_bytes: usize) -> Self {
+        self.max_stdout_bytes = Some(max_bytes);
+        self.max_stderr_bytes = Some(max_bytes);
+        self.fail_on_output_truncation = true;
+        self
+    }
+
+    /// Removes both per-stream in-memory capture limits and accepts truncated
+    /// output.
+    ///
+    /// This also disables failure on output truncation, overriding a prior
+    /// [`Self::fail_on_output_truncation`] setting. The order of builder calls
+    /// therefore matters. It does not remove a configured combined output
+    /// budget. Without one, the child can consume unbounded memory through
+    /// stdout or stderr.
+    ///
+    /// # Returns
+    ///
+    /// The updated command runner.
+    #[inline]
+    pub const fn unbounded_output(mut self) -> Self {
+        self.max_stdout_bytes = None;
+        self.max_stderr_bytes = None;
+        self.fail_on_output_truncation = false;
+        self
+    }
+
+    /// Returns the configured combined stdout/stderr hard byte limit.
+    #[inline]
+    pub const fn configured_max_total_output_bytes(&self) -> Option<u64> {
+        self.max_total_output_bytes
+    }
+
+    /// Sets a hard byte limit shared by stdout and stderr for each run.
+    ///
+    /// Stdout and stderr share this per-run budget. Bytes count even when they
+    /// are not retained in memory or are sent to a tee. The runner observes at
+    /// most `limit + 1` bytes; the extra byte proves that the limit was
+    /// exceeded. A zero limit therefore permits empty output, while the first
+    /// output byte exceeds it.
+    ///
+    /// A configured total budget uses timer-based polling even when timeout
+    /// and cancellation are disabled; the timer must progress independently
+    /// while synchronous `run` blocks. The budget is a byte limit, not a hard
+    /// wall-clock deadline, and does not bound preparation, spawning, or
+    /// arbitrary filesystem operations. In managed execution, exceeding the
+    /// limit requests termination according to the selected
+    /// [`ProcessTreePolicy`]: the default `Managed` policy manages the process
+    /// tree, while explicit `DirectChild` manages only the direct child. In
+    /// legacy execution, a timeout, cancellation token, or total output budget
+    /// causes the runner to attempt process-tree management; without those
+    /// conditions it stops only the direct child. Termination follows the
+    /// runner's existing best-effort cleanup contract and does not impose a
+    /// hard wall-clock deadline. The resulting
+    /// [`CommandErrorReason::OutputLimitExceeded`] includes the limit and
+    /// observed byte count. [`CommandError::output`] returns `None`, while
+    /// [`CommandError::captured_output`] may return incomplete raw bytes.
+    /// Per-stream retention limits remain controlled by
+    /// [`Self::max_output_bytes`] or [`Self::bounded_output`]; removing them
+    /// with [`Self::unbounded_output`] does not remove this total budget.
+    ///
+    /// # Parameters
+    ///
+    /// * `limit` - Maximum combined stdout and stderr bytes observed.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use qubit_command::CommandError;
+    /// use qubit_command::CommandErrorKind;
+    /// use qubit_command::CommandErrorReason;
+    /// use qubit_command::CommandOutput;
+    /// use qubit_command::CommandRunner;
+    ///
+    /// let runner = CommandRunner::without_timeout().max_total_output_bytes(1024);
+    /// assert_eq!(runner.configured_max_total_output_bytes(), Some(1024));
+    /// fn inspect(result: Result<CommandOutput, CommandError>) {
+    ///     if let Err(error) = result
+    ///         && error.kind() == CommandErrorKind::OutputLimitExceeded
+    ///     {
+    ///         assert!(error.output().is_none());
+    ///         if let CommandErrorReason::OutputLimitExceeded { limit, observed } = error.reason() {
+    ///             assert!(*observed > u128::from(*limit));
+    ///         }
+    ///         if let Some(bytes) = error.captured_output() {
+    ///             let _ = (bytes.stdout(), bytes.stderr(), bytes.stdout_complete(), bytes.stderr_complete());
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    #[inline]
+    pub const fn max_total_output_bytes(mut self, limit: u64) -> Self {
+        self.max_total_output_bytes = Some(limit);
+        self
+    }
+
+    /// Removes the combined stdout/stderr hard byte limit. This is independent
+    /// of the in-memory capture limits controlled by
+    /// [`Self::unbounded_output`].
+    #[inline]
+    pub const fn without_total_output_limit(mut self) -> Self {
+        self.max_total_output_bytes = None;
+        self
+    }
+
+    /// Prepares command I/O and diagnostics before spawning the child process.
+    ///
+    /// # Parameters
+    ///
+    /// * `command` - Structured command to validate and prepare.
+    /// * `cancellation` - Optional cancellation handle checked before setup.
+    /// * `stdout_file` - Optional stdout tee path.
+    /// * `stderr_file` - Optional stderr tee path.
+    ///
+    /// # Returns
+    ///
+    /// A prepared process command and validated I/O resources.
+    ///
+    /// # Errors
+    ///
+    /// Returns a preparation or pre-start cancellation error without spawning
+    /// the child process.
+    fn prepare_command_for_run(
+        &self,
+        command: Command,
+        cancellation: Option<&CommandCancellation>,
+        stdout_file: Option<&Path>,
+        stderr_file: Option<&Path>,
+        session_stdin: bool,
+    ) -> Result<PreparedCommand, CommandError> {
+        if cancellation.is_some_and(CommandCancellation::is_cancelled) {
+            return Err(CommandError::from_reason(
+                command.display_command(&self.diagnostic_redaction_policy),
+                CommandErrorReason::CancelledBeforeStart,
+                None,
+            ));
+        }
+        PreparedCommand::prepare(
+            command,
+            &self.diagnostic_redaction_policy,
+            self.working_directory.as_deref(),
+            stdout_file,
+            stderr_file,
+            session_stdin,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::File;
@@ -1258,957 +2210,5 @@ mod tests {
             })
             .expect("apply test operation should finish");
         assert!(matches!(outcome, OperationOutcome::Succeeded(())));
-    }
-}
-
-/// Default one-mebibyte in-memory capture limit applied to each output stream.
-///
-/// Use [`CommandRunner::max_output_bytes`] to select a different per-stream
-/// limit or [`CommandRunner::unbounded_output`] to opt out explicitly.
-pub const DEFAULT_MAX_OUTPUT_BYTES_PER_STREAM: usize = 1024 * 1024;
-
-/// Runs external commands and captures their output.
-///
-/// `CommandRunner` runs one [`Command`] synchronously on the caller thread and
-/// returns captured process output. The configured timeout begins after the
-/// child process is spawned. The runner always preserves raw output bytes up
-/// to the configured per-stream limits. By default, each stream is limited to
-/// [`DEFAULT_MAX_OUTPUT_BYTES_PER_STREAM`] and successful commands with
-/// truncated output are rejected. Use
-/// [`CommandRunner::fail_on_output_truncation`] to accept truncated output or
-/// [`CommandRunner::unbounded_output`] to remove the per-stream memory limits.
-/// Use [`CommandOutput::stdout_text`] and [`CommandOutput::stderr_text`] for
-/// strict UTF-8 text, or [`CommandOutput::stdout_lossy_text`] and
-/// [`CommandOutput::stderr_lossy_text`] when invalid UTF-8 should be replaced.
-/// Cancellation or total-output-budget monitoring without a timeout polls at
-/// a fixed 10 ms interval. With a timeout, each wait is capped by the lesser
-/// of the adaptive 1–10 ms interval and the remaining timeout. These timed
-/// waits use a backend that must progress independently while this thread is
-/// parked. With no timeout, cancellation, or total budget, legacy execution
-/// uses adaptive 1–10 ms polling.
-/// The runner polls completed stdout/stderr readers while waiting for the child
-/// and for inherited output pipes after child exit. If a read failure is
-/// observed before another terminal event, the runner stops the child; after
-/// successful termination it returns the collector's original
-/// `ReadOutputFailed` error with retained partial output. If termination fails,
-/// the process-control error remains primary and reader errors remain cleanup
-/// details. An earlier tee write failure on that stream remains primary
-/// under the existing collector ordering. Budget, child-wait, cancellation,
-/// timeout, and clock events keep their existing priority once selected. With
-/// no timeout, cancellation, or total budget, the runner uses an adaptive
-/// 1–10 ms polling sleep and
-/// stops only the direct child; a reader failure does not by itself enable
-/// process-tree management. A read failure observed before the deadline can
-/// change a previous `TimedOut` result into `ReadOutputFailed`. Check the
-/// primary error, cleanup failures, and stream-completeness flags when using
-/// partial output. Process termination and ordinary-file I/O are not
-/// hard-deadline operations.
-///
-/// # Examples
-///
-/// ```rust
-/// use qubit_command::{Command, CommandRunner};
-///
-/// let output = CommandRunner::without_timeout()
-///     .run(Command::new("rustc").arg("--version"))
-///     .expect("rustc should run");
-/// assert!(!output.stdout().is_empty());
-/// ```
-#[derive(Clone)]
-#[must_use]
-pub struct CommandRunner {
-    /// Maximum duration allowed for each command.
-    timeout: Option<Duration>,
-    /// Monotonic timer used for timeout measurement and blocking sleeps.
-    timer: Arc<dyn Timer>,
-    /// Default working directory used when a command does not override it.
-    working_directory: Option<PathBuf>,
-    /// Exit codes treated as successful.
-    success_exit_codes: Vec<i32>,
-    /// Whether command execution logs are disabled.
-    disable_logging: bool,
-    /// Whether successful commands fail when captured output is truncated.
-    fail_on_output_truncation: bool,
-    /// Immutable redaction policy used for command diagnostics and logs.
-    diagnostic_redaction_policy: RedactionPolicy,
-    /// Maximum stdout bytes retained in memory.
-    max_stdout_bytes: Option<usize>,
-    /// Maximum stderr bytes retained in memory.
-    max_stderr_bytes: Option<usize>,
-    /// Optional combined stdout/stderr hard budget.
-    max_total_output_bytes: Option<u64>,
-}
-
-impl fmt::Debug for CommandRunner {
-    /// Formats runner configuration without requiring a debug timer object.
-    ///
-    /// # Parameters
-    ///
-    /// * `formatter` - Destination formatter.
-    ///
-    /// # Returns
-    ///
-    /// Formatting result after rendering redacted path configuration.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CommandRunner")
-            .field("timeout", &self.timeout)
-            .field("timer", &"<dyn Timer>")
-            .field(
-                "working_directory",
-                &self.working_directory.as_ref().map(|_| REDACTED_PATH),
-            )
-            .field("success_exit_codes", &self.success_exit_codes)
-            .field("disable_logging", &self.disable_logging)
-            .field("fail_on_output_truncation", &self.fail_on_output_truncation)
-            .field("diagnostic_redaction_policy", &self.diagnostic_redaction_policy)
-            .field("max_stdout_bytes", &self.max_stdout_bytes)
-            .field("max_stderr_bytes", &self.max_stderr_bytes)
-            .field("max_total_output_bytes", &self.max_total_output_bytes)
-            .finish()
-    }
-}
-
-impl CommandRunner {
-    /// Creates a command runner with explicit timeout handling configuration.
-    ///
-    /// # Parameters
-    ///
-    /// * `timeout` - Optional duration after which a running command is timed
-    ///   out.
-    #[inline]
-    fn with_optional_timeout(timeout: Option<Duration>) -> Self {
-        Self {
-            timeout,
-            timer: Arc::new(StdTimer::new()),
-            working_directory: None,
-            success_exit_codes: vec![0],
-            disable_logging: false,
-            fail_on_output_truncation: true,
-            diagnostic_redaction_policy: Redactor::application_default().policy().clone(),
-            max_stdout_bytes: Some(DEFAULT_MAX_OUTPUT_BYTES_PER_STREAM),
-            max_stderr_bytes: Some(DEFAULT_MAX_OUTPUT_BYTES_PER_STREAM),
-            max_total_output_bytes: None,
-        }
-    }
-
-    /// Creates a command runner with a post-spawn timeout.
-    ///
-    /// # Parameters
-    ///
-    /// * `timeout` - Maximum duration allowed after the child process starts.
-    ///
-    /// # Returns
-    ///
-    /// A runner that uses a timeout and inherits default command policies.
-    #[inline]
-    pub fn new(timeout: Duration) -> Self {
-        Self::with_optional_timeout(Some(timeout))
-    }
-
-    /// Creates a command runner with timeout handling disabled.
-    ///
-    /// # Returns
-    ///
-    /// A runner that performs no timeout checks and inherits default command
-    /// policies.
-    #[inline]
-    pub fn without_timeout() -> Self {
-        Self::with_optional_timeout(None)
-    }
-
-    /// Returns the configured timeout.
-    ///
-    /// # Returns
-    ///
-    /// `Some(duration)` when timeout handling is enabled, otherwise `None`.
-    #[inline]
-    pub const fn configured_timeout(&self) -> Option<Duration> {
-        self.timeout
-    }
-
-    /// Runs a command with default per-run options.
-    ///
-    /// # Parameters
-    ///
-    /// * `command` - Structured command to run.
-    ///
-    /// # Returns
-    ///
-    /// Captured output when the process exits with a configured success code.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CommandError`] when command preparation, spawning, waiting,
-    /// output collection, timeout handling, cancellation, output truncation,
-    /// or exit-status validation fails.
-    pub fn run(&self, command: Command) -> Result<CommandOutput, CommandError> {
-        self.run_with(command, CommandRunOptions::new())
-    }
-
-    /// Runs a command with explicit per-run options.
-    ///
-    /// # Parameters
-    ///
-    /// * `command` - Structured command to run.
-    /// * `options` - Per-run cancellation and tee destinations.
-    ///
-    /// # Returns
-    ///
-    /// Captured output when the process exits with a configured success code.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`CommandError`] with kind
-    /// [`CommandErrorKind::CancelledBeforeStart`](crate::CommandErrorKind::CancelledBeforeStart)
-    /// when a configured
-    /// cancellation handle has already been requested before command
-    /// preparation, and maps all process, I/O, and timeout failures as
-    /// described by [`CommandRunner::run`].
-    pub fn run_with(&self, command: Command, options: CommandRunOptions) -> Result<CommandOutput, CommandError> {
-        self.run_with_tree_policy(command, options, RunTreePolicy::default())
-    }
-
-    /// Runs a command with an explicit process-tree policy for managed callers.
-    ///
-    /// # Parameters
-    ///
-    /// * `command` - Structured command to execute.
-    /// * `options` - Per-run cancellation and output configuration.
-    /// * `tree_policy` - Managed process and resource ownership supplied by the
-    ///   executor.
-    ///
-    /// # Returns
-    ///
-    /// Captured output when the process exits with a configured success code.
-    ///
-    /// # Errors
-    ///
-    /// Returns the command failure with captured output and cleanup failures.
-    pub(crate) fn run_with_tree_policy(
-        &self,
-        command: Command,
-        options: CommandRunOptions,
-        tree_policy: RunTreePolicy<'_>,
-    ) -> Result<CommandOutput, CommandError> {
-        let RunTreePolicy {
-            managed_policy,
-            start_gate,
-            prepared_files,
-            file_scope,
-            capacity_lease,
-            reaper_observer,
-            session_bridge,
-            operation_context,
-            #[cfg(test)]
-            test_startup_abort,
-            #[cfg(test)]
-            test_runtime_uncertain,
-        } = tree_policy;
-        #[cfg(not(any(unix, windows)))]
-        if managed_policy == Some(ProcessTreePolicy::Managed) {
-            let diagnostic = command.display_command(&self.diagnostic_redaction_policy);
-            return Err(spawn_failed(
-                &diagnostic,
-                io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "managed process-tree termination is unsupported on this platform",
-                ),
-            ));
-        }
-        let CommandRunOptionsParts {
-            cancellation,
-            stdout_file,
-            stderr_file,
-            process_tree_policy: ignored_managed_policy,
-        } = options.into_parts();
-        let _ = ignored_managed_policy;
-        if let Some(gate) = start_gate.as_ref() {
-            gate.observe_external_cancellation();
-        }
-
-        let prepared = match self.prepare_command_for_run(
-            command,
-            cancellation.as_ref(),
-            stdout_file.as_deref(),
-            stderr_file.as_deref(),
-            session_bridge.is_some(),
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                if error.kind() == CommandErrorKind::CancelledBeforeStart
-                    && let Some(gate) = start_gate.as_ref()
-                {
-                    gate.observe_external_cancellation();
-                }
-                return Err(if prepared_files.is_some() {
-                    error.into_file_preparation_failure(crate::FilePreparationStage::Validation)
-                } else {
-                    error
-                });
-            }
-        };
-        if cancellation.as_ref().is_some_and(CommandCancellation::is_cancelled) {
-            if let Some(gate) = start_gate.as_ref() {
-                gate.observe_external_cancellation();
-            }
-            return Err(CommandError::from_reason(
-                prepared.command_text,
-                CommandErrorReason::CancelledBeforeStart,
-                None,
-            ));
-        }
-        if let Some(files) = prepared_files.as_ref() {
-            validate_prepared_files(&prepared.command_text, files, &prepared)
-                .map_err(|error| error.into_file_preparation_failure(crate::FilePreparationStage::Validation))?;
-        }
-        let _start_permit = match start_gate {
-            Some(ref gate) => match gate.authorize() {
-                Some(permit) => Some(permit),
-                None => {
-                    return Err(CommandError::from_reason(
-                        prepared.command_text,
-                        CommandErrorReason::CancelledBeforeStart,
-                        None,
-                    ));
-                }
-            },
-            None => None,
-        };
-        if let Some(gate) = start_gate.as_ref() {
-            gate.observe_external_cancellation();
-        }
-        if let Some(context) = operation_context.as_ref()
-            && context.is_expired()
-        {
-            if let Some(gate) = start_gate.as_ref() {
-                gate.request_stop(qubit_operation::StopReason::Timeout);
-            }
-            context.request_stop(qubit_operation::StopReason::Timeout);
-            return Err(CommandError::from_reason(
-                prepared.command_text,
-                CommandErrorReason::CancelledBeforeStart,
-                None,
-            ));
-        }
-        let command_diagnostic = prepared.command_text.clone();
-        let mut committed = prepared.commit_with_managed_files(prepared_files.as_ref())?;
-        if let Some(files) = prepared_files.as_ref() {
-            apply_prepared_files(&command_diagnostic, files, &mut committed, file_scope)?;
-        }
-        let CommittedCommand {
-            command_text,
-            process_command,
-            stdin_bytes,
-            stdout_tee,
-            stderr_tee,
-        } = committed;
-
-        if !self.disable_logging {
-            log::debug!("Running command: {command_text}");
-        }
-
-        let manage_process_tree = managed_policy == Some(ProcessTreePolicy::Managed)
-            || (managed_policy != Some(ProcessTreePolicy::DirectChild)
-                && (self.timeout.is_some() || cancellation.is_some() || self.max_total_output_bytes.is_some()));
-        let child_process = match spawn_child(process_command, manage_process_tree) {
-            Ok(child_process) => child_process,
-            Err(source) => return Err(spawn_failed(&command_text, source)),
-        };
-        let mut starting_command = StartingCommand::new_managed(
-            &command_text,
-            child_process,
-            capacity_lease,
-            reaper_observer,
-            session_bridge.clone(),
-        );
-        #[cfg(test)]
-        if let Some(error) = test_startup_abort {
-            return Err(starting_command.abort_managed(error));
-        }
-        let total_budget = self
-            .max_total_output_bytes
-            .map(|limit| TotalOutputBudget::new(limit, self.max_stdout_bytes, self.max_stderr_bytes))
-            .map(Arc::new);
-        let started_at = self.timer.clock().now();
-
-        let stdin_writer = match write_stdin_session(
-            &command_text,
-            starting_command.child_process(),
-            stdin_bytes,
-            session_bridge.clone(),
-        ) {
-            Ok(value) => value,
-            Err(error) => return Err(starting_command.abort_managed(error)),
-        };
-        starting_command.set_stdin_writer(stdin_writer);
-
-        let stdout = match take_output_pipe(&command_text, OutputStream::Stdout, || {
-            starting_command.child_process().stdout().take()
-        }) {
-            Ok(value) => value,
-            Err(error) => return Err(starting_command.abort_managed(error)),
-        };
-        let stderr = match take_output_pipe(&command_text, OutputStream::Stderr, || {
-            starting_command.child_process().stderr().take()
-        }) {
-            Ok(value) => value,
-            Err(error) => return Err(starting_command.abort_managed(error)),
-        };
-        let stdout_reader = match start_output_reader(&command_text, OutputStream::Stdout, || {
-            read_output_stream(stdout, {
-                let mut options =
-                    OutputCaptureOptions::new(self.max_stdout_bytes, stdout_tee.map(FileTee::into_output_tee));
-                if let Some(bridge) = session_bridge.as_ref() {
-                    options = options.with_session_bridge(Arc::clone(bridge), OutputStream::Stdout);
-                }
-                if let Some(budget) = total_budget.as_ref() {
-                    options.with_total_budget(Arc::clone(budget), OutputStream::Stdout)
-                } else {
-                    options
-                }
-            })
-        }) {
-            Ok(value) => value,
-            Err(error) => return Err(starting_command.abort_managed(error)),
-        };
-        starting_command.set_stdout_reader(stdout_reader);
-        let stderr_reader = match start_output_reader(&command_text, OutputStream::Stderr, || {
-            read_output_stream(stderr, {
-                let mut options =
-                    OutputCaptureOptions::new(self.max_stderr_bytes, stderr_tee.map(FileTee::into_output_tee));
-                if let Some(bridge) = session_bridge.as_ref() {
-                    options = options.with_session_bridge(Arc::clone(bridge), OutputStream::Stderr);
-                }
-                if let Some(budget) = total_budget.as_ref() {
-                    options.with_total_budget(Arc::clone(budget), OutputStream::Stderr)
-                } else {
-                    options
-                }
-            })
-        }) {
-            Ok(value) => value,
-            Err(error) => return Err(starting_command.abort_managed(error)),
-        };
-        starting_command.set_stderr_reader(stderr_reader);
-        if let Err(source) = self.timer.clock().now().duration_since(started_at) {
-            let error =
-                CommandError::from_reason(command_text.clone(), CommandErrorReason::TimeFailed { source }, None);
-            return Err(starting_command.abort_managed(error));
-        }
-
-        let finished_start = starting_command.finish();
-        let child_process = finished_start.child_process;
-        let command_io = finished_start
-            .io
-            .with_session_bridge(finished_start.session_bridge.clone());
-        let finished = RunningCommand::new_with_reaper(
-            command_text,
-            child_process,
-            command_io,
-            started_at,
-            Arc::clone(&self.timer),
-            RunningCommandResources {
-                cancellation_token: cancellation,
-                operation_cancellation_token: start_gate.as_ref().map(|gate| gate.cancellation()),
-                start_gate: start_gate.clone(),
-                total_budget,
-                capacity_lease: finished_start.capacity_lease,
-                reaper_observer: finished_start.reaper_observer,
-                session_bridge: finished_start.session_bridge,
-                operation_context,
-            },
-        );
-        #[cfg(test)]
-        if test_runtime_uncertain {
-            return Err(finished.force_uncertain_handoff_for_test());
-        }
-        let finished = finished.wait_for_completion(self.timeout)?;
-        let FinishedCommand { command_text, output } = finished;
-
-        if output
-            .exit_code()
-            .is_some_and(|exit_code| self.success_exit_codes.contains(&exit_code))
-        {
-            if self.fail_on_output_truncation && (output.stdout_truncated() || output.stderr_truncated()) {
-                if !self.disable_logging {
-                    log::debug!(
-                        "Finished command `{}` with truncated output in {:?}.",
-                        command_text,
-                        output.elapsed()
-                    );
-                }
-                return Err(CommandError::from_reason(
-                    command_text,
-                    CommandErrorReason::OutputTruncated,
-                    Some(Box::new(output)),
-                ));
-            }
-            if !self.disable_logging {
-                log::debug!("Finished command `{}` in {:?}.", command_text, output.elapsed());
-            }
-            Ok(output)
-        } else {
-            if !self.disable_logging {
-                log::debug!("Command `{}` exited with code {:?}.", command_text, output.exit_code());
-            }
-            Err(CommandError::from_reason(
-                command_text,
-                CommandErrorReason::UnexpectedExit {
-                    exit_code: output.exit_code(),
-                    expected: self.success_exit_codes.clone(),
-                },
-                Some(Box::new(output)),
-            ))
-        }
-    }
-
-    /// Returns the configured monotonic timer.
-    ///
-    /// # Returns
-    ///
-    /// Timer used for elapsed measurement and blocking sleeps during timeout,
-    /// cancellation, or total-output-budget monitoring.
-    #[must_use]
-    #[inline]
-    pub fn configured_timer(&self) -> &dyn Timer {
-        self.timer.as_ref()
-    }
-
-    /// Replaces the monotonic timer used for elapsed measurement and blocking
-    /// sleeps during timeout, cancellation, or total-output-budget monitoring.
-    ///
-    /// Command execution waits on this timer synchronously. Its backend must
-    /// therefore make progress independently of the caller thread, including
-    /// when a total output budget is the only monitoring policy. In particular,
-    /// do not use a Tokio timer whose only driver is the same
-    /// current-thread runtime that calls [`Self::run`].
-    ///
-    /// # Parameters
-    ///
-    /// * `timer` - Timer whose clock measures elapsed command time.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub fn timer(mut self, timer: Arc<dyn Timer>) -> Self {
-        self.timer = timer;
-        self
-    }
-
-    /// Returns the default working directory.
-    ///
-    /// # Returns
-    ///
-    /// `Some(path)` when a default working directory is configured, otherwise
-    /// `None` to inherit the current process working directory.
-    #[inline]
-    pub fn configured_working_directory(&self) -> Option<&Path> {
-        self.working_directory.as_deref()
-    }
-
-    /// Sets the default working directory.
-    ///
-    /// This directory affects only the child process. Relative stdin and tee
-    /// file paths are resolved from the parent process current working
-    /// directory. To access a file relative to this directory, pass an
-    /// explicitly joined absolute path.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `P` - Path-like value converted into an owned working-directory path.
-    ///
-    /// # Parameters
-    ///
-    /// * `working_directory` - Directory used when a command has no per-command
-    ///   working directory override.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub fn working_directory<P>(mut self, working_directory: P) -> Self
-    where
-        P: Into<PathBuf>,
-    {
-        self.working_directory = Some(working_directory.into());
-        self
-    }
-
-    /// Returns the configured successful exit codes.
-    ///
-    /// # Returns
-    ///
-    /// Borrowed list of exit codes treated as successful.
-    #[must_use]
-    #[inline]
-    pub fn configured_success_exit_codes(&self) -> &[i32] {
-        &self.success_exit_codes
-    }
-
-    /// Sets the only exit code treated as successful.
-    ///
-    /// # Parameters
-    ///
-    /// * `exit_code` - Exit code considered successful.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub fn success_exit_code(mut self, exit_code: i32) -> Self {
-        self.success_exit_codes = vec![exit_code];
-        self
-    }
-
-    /// Sets all exit codes treated as successful.
-    ///
-    /// # Parameters
-    ///
-    /// * `exit_codes` - Exit codes considered successful.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub fn success_exit_codes(mut self, exit_codes: &[i32]) -> Self {
-        self.success_exit_codes = exit_codes.to_vec();
-        self
-    }
-
-    /// Returns whether command lifecycle logging is disabled.
-    ///
-    /// # Returns
-    ///
-    /// `true` when runner lifecycle logs are disabled.
-    #[must_use]
-    #[inline]
-    pub const fn is_logging_disabled(&self) -> bool {
-        self.disable_logging
-    }
-
-    /// Enables or disables command lifecycle logs.
-    ///
-    /// This setting controls the `debug` records emitted when a command starts
-    /// and completes. Cleanup failures that cannot be returned to the caller
-    /// may still be logged at `error` level.
-    ///
-    /// # Parameters
-    ///
-    /// * `disable_logging` - `true` to suppress runner lifecycle logs.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub const fn disable_logging(mut self, disable_logging: bool) -> Self {
-        self.disable_logging = disable_logging;
-        self
-    }
-
-    /// Returns whether truncated output makes a successful command fail.
-    ///
-    /// # Returns
-    ///
-    /// `true` when a successful command returns
-    /// [`CommandErrorKind::OutputTruncated`](crate::CommandErrorKind::OutputTruncated) if either
-    /// captured stream is truncated.
-    #[must_use]
-    #[inline]
-    pub const fn is_output_truncation_failure_enabled(&self) -> bool {
-        self.fail_on_output_truncation
-    }
-
-    /// Enables or disables failure on truncated captured output.
-    ///
-    /// This policy applies only after the process exits with a configured
-    /// success code. Timeout and unexpected-exit errors keep precedence and
-    /// continue to expose their captured output through
-    /// [`CommandError::output`].
-    ///
-    /// # Parameters
-    ///
-    /// * `fail_on_output_truncation` - `true` to reject successful commands
-    ///   when stdout or stderr is truncated in memory.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub const fn fail_on_output_truncation(mut self, fail_on_output_truncation: bool) -> Self {
-        self.fail_on_output_truncation = fail_on_output_truncation;
-        self
-    }
-
-    /// Returns the immutable policy used for command diagnostics and logs.
-    ///
-    /// # Returns
-    ///
-    /// The complete configured diagnostic redaction policy.
-    #[must_use]
-    #[inline]
-    pub const fn configured_diagnostic_redaction_policy(&self) -> &RedactionPolicy {
-        &self.diagnostic_redaction_policy
-    }
-
-    /// Replaces the complete policy used for command diagnostics and logs.
-    ///
-    /// The policy affects runner lifecycle logs and
-    /// [`CommandError::command`]. Standalone [`Command`]
-    /// [`Debug`](std::fmt::Debug) output uses the process-wide global redaction
-    /// configuration because it has no runner context.
-    ///
-    /// # Parameters
-    ///
-    /// * `policy` - Immutable policy snapshot used for diagnostic redaction.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub fn diagnostic_redaction_policy(mut self, policy: RedactionPolicy) -> Self {
-        self.diagnostic_redaction_policy = policy;
-        self
-    }
-
-    /// Returns the configured stdout capture limit.
-    ///
-    /// # Returns
-    ///
-    /// `Some(max_bytes)` when stdout capture is limited, otherwise `None`.
-    #[inline]
-    pub const fn configured_max_stdout_bytes(&self) -> Option<usize> {
-        self.max_stdout_bytes
-    }
-
-    /// Sets the maximum stdout bytes retained in memory.
-    ///
-    /// A per-stream retention limit alone does not stop draining stdout or
-    /// writing to its configured tee file. A total output budget, timeout,
-    /// cancellation, or a pipe read failure can stop collection. A tee write
-    /// failure can leave the tee incomplete while draining continues; a tee
-    /// flush failure can leave it incomplete after the stream was drained.
-    ///
-    /// # Parameters
-    ///
-    /// * `max_bytes` - Maximum number of stdout bytes to retain.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub const fn max_stdout_bytes(mut self, max_bytes: usize) -> Self {
-        self.max_stdout_bytes = Some(max_bytes);
-        self
-    }
-
-    /// Returns the configured stderr capture limit.
-    ///
-    /// # Returns
-    ///
-    /// `Some(max_bytes)` when stderr capture is limited, otherwise `None`.
-    #[inline]
-    pub const fn configured_max_stderr_bytes(&self) -> Option<usize> {
-        self.max_stderr_bytes
-    }
-
-    /// Sets the maximum stderr bytes retained in memory.
-    ///
-    /// A per-stream retention limit alone does not stop draining stderr or
-    /// writing to its configured tee file. A total output budget, timeout,
-    /// cancellation, or a pipe read failure can stop collection. A tee write
-    /// failure can leave the tee incomplete while draining continues; a tee
-    /// flush failure can leave it incomplete after the stream was drained.
-    ///
-    /// # Parameters
-    ///
-    /// * `max_bytes` - Maximum number of stderr bytes to retain.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub const fn max_stderr_bytes(mut self, max_bytes: usize) -> Self {
-        self.max_stderr_bytes = Some(max_bytes);
-        self
-    }
-
-    /// Sets the same in-memory capture limit for stdout and stderr.
-    ///
-    /// # Parameters
-    ///
-    /// * `max_bytes` - Maximum number of bytes retained for each stream.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub const fn max_output_bytes(mut self, max_bytes: usize) -> Self {
-        self.max_stdout_bytes = Some(max_bytes);
-        self.max_stderr_bytes = Some(max_bytes);
-        self
-    }
-
-    /// Limits both captured streams and rejects any truncated result.
-    ///
-    /// This also enables failure on output truncation, overriding a prior
-    /// [`Self::fail_on_output_truncation`] setting. The order of builder calls
-    /// therefore matters. This changes only per-stream retention limits and
-    /// truncation handling; it does not change the combined output budget.
-    ///
-    /// # Parameters
-    ///
-    /// * `max_bytes` - Maximum number of retained bytes for each stream.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub const fn bounded_output(mut self, max_bytes: usize) -> Self {
-        self.max_stdout_bytes = Some(max_bytes);
-        self.max_stderr_bytes = Some(max_bytes);
-        self.fail_on_output_truncation = true;
-        self
-    }
-
-    /// Removes both per-stream in-memory capture limits and accepts truncated
-    /// output.
-    ///
-    /// This also disables failure on output truncation, overriding a prior
-    /// [`Self::fail_on_output_truncation`] setting. The order of builder calls
-    /// therefore matters. It does not remove a configured combined output
-    /// budget. Without one, the child can consume unbounded memory through
-    /// stdout or stderr.
-    ///
-    /// # Returns
-    ///
-    /// The updated command runner.
-    #[inline]
-    pub const fn unbounded_output(mut self) -> Self {
-        self.max_stdout_bytes = None;
-        self.max_stderr_bytes = None;
-        self.fail_on_output_truncation = false;
-        self
-    }
-
-    /// Returns the configured combined stdout/stderr hard byte limit.
-    #[inline]
-    pub const fn configured_max_total_output_bytes(&self) -> Option<u64> {
-        self.max_total_output_bytes
-    }
-
-    /// Sets a hard byte limit shared by stdout and stderr for each run.
-    ///
-    /// Stdout and stderr share this per-run budget. Bytes count even when they
-    /// are not retained in memory or are sent to a tee. The runner observes at
-    /// most `limit + 1` bytes; the extra byte proves that the limit was
-    /// exceeded. A zero limit therefore permits empty output, while the first
-    /// output byte exceeds it.
-    ///
-    /// A configured total budget uses timer-based polling even when timeout
-    /// and cancellation are disabled; the timer must progress independently
-    /// while synchronous `run` blocks. The budget is a byte limit, not a hard
-    /// wall-clock deadline, and does not bound preparation, spawning, or
-    /// arbitrary filesystem operations. In managed execution, exceeding the
-    /// limit requests termination according to the selected
-    /// [`ProcessTreePolicy`]: the default `Managed` policy manages the process
-    /// tree, while explicit `DirectChild` manages only the direct child. In
-    /// legacy execution, a timeout, cancellation token, or total output budget
-    /// causes the runner to attempt process-tree management; without those
-    /// conditions it stops only the direct child. Termination follows the
-    /// runner's existing best-effort cleanup contract and does not impose a
-    /// hard wall-clock deadline. The resulting
-    /// [`CommandErrorReason::OutputLimitExceeded`] includes the limit and
-    /// observed byte count. [`CommandError::output`] returns `None`, while
-    /// [`CommandError::captured_output`] may return incomplete raw bytes.
-    /// Per-stream retention limits remain controlled by
-    /// [`Self::max_output_bytes`] or [`Self::bounded_output`]; removing them
-    /// with [`Self::unbounded_output`] does not remove this total budget.
-    ///
-    /// # Parameters
-    ///
-    /// * `limit` - Maximum combined stdout and stderr bytes observed.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use qubit_command::CommandError;
-    /// use qubit_command::CommandErrorKind;
-    /// use qubit_command::CommandErrorReason;
-    /// use qubit_command::CommandOutput;
-    /// use qubit_command::CommandRunner;
-    ///
-    /// let runner = CommandRunner::without_timeout().max_total_output_bytes(1024);
-    /// assert_eq!(runner.configured_max_total_output_bytes(), Some(1024));
-    /// fn inspect(result: Result<CommandOutput, CommandError>) {
-    ///     if let Err(error) = result
-    ///         && error.kind() == CommandErrorKind::OutputLimitExceeded
-    ///     {
-    ///         assert!(error.output().is_none());
-    ///         if let CommandErrorReason::OutputLimitExceeded { limit, observed } = error.reason() {
-    ///             assert!(*observed > u128::from(*limit));
-    ///         }
-    ///         if let Some(bytes) = error.captured_output() {
-    ///             let _ = (bytes.stdout(), bytes.stderr(), bytes.stdout_complete(), bytes.stderr_complete());
-    ///         }
-    ///     }
-    /// }
-    /// ```
-    #[inline]
-    pub const fn max_total_output_bytes(mut self, limit: u64) -> Self {
-        self.max_total_output_bytes = Some(limit);
-        self
-    }
-
-    /// Removes the combined stdout/stderr hard byte limit. This is independent
-    /// of the in-memory capture limits controlled by
-    /// [`Self::unbounded_output`].
-    #[inline]
-    pub const fn without_total_output_limit(mut self) -> Self {
-        self.max_total_output_bytes = None;
-        self
-    }
-
-    /// Prepares command I/O and diagnostics before spawning the child process.
-    ///
-    /// # Parameters
-    ///
-    /// * `command` - Structured command to validate and prepare.
-    /// * `cancellation` - Optional cancellation handle checked before setup.
-    /// * `stdout_file` - Optional stdout tee path.
-    /// * `stderr_file` - Optional stderr tee path.
-    ///
-    /// # Returns
-    ///
-    /// A prepared process command and validated I/O resources.
-    ///
-    /// # Errors
-    ///
-    /// Returns a preparation or pre-start cancellation error without spawning
-    /// the child process.
-    fn prepare_command_for_run(
-        &self,
-        command: Command,
-        cancellation: Option<&CommandCancellation>,
-        stdout_file: Option<&Path>,
-        stderr_file: Option<&Path>,
-        session_stdin: bool,
-    ) -> Result<PreparedCommand, CommandError> {
-        if cancellation.is_some_and(CommandCancellation::is_cancelled) {
-            return Err(CommandError::from_reason(
-                command.display_command(&self.diagnostic_redaction_policy),
-                CommandErrorReason::CancelledBeforeStart,
-                None,
-            ));
-        }
-        PreparedCommand::prepare(
-            command,
-            &self.diagnostic_redaction_policy,
-            self.working_directory.as_deref(),
-            stdout_file,
-            stderr_file,
-            session_stdin,
-        )
     }
 }

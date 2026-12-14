@@ -1720,10 +1720,11 @@ mod unix {
                 std::thread::sleep(Duration::from_millis(10));
                 completed = completion_path.exists();
             }
-            // The completion marker is written immediately before the shell exits,
-            // so keep advancing manual time in small steps until the runner has
-            // observed the exit. Advancing the full timeout here can race with the
-            // child process scheduler and turn a successful command into a timeout.
+            // The completion marker is written immediately before the shell
+            // exits, so keep advancing manual time in small steps until the
+            // runner has observed the exit. Advancing the full timeout here can
+            // race with the child process scheduler and turn a successful
+            // command into a timeout.
             let observed_exit_before_deadline = Instant::now() + Duration::from_secs(2);
             while waiting
                 && pid_ready

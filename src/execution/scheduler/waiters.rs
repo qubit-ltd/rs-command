@@ -65,9 +65,10 @@ impl Waiters {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::task::Wake;
     use std::task::Waker;
+
+    use qubit_atomic::atomic::primitive::AtomicUsize;
 
     use super::Waiters;
 

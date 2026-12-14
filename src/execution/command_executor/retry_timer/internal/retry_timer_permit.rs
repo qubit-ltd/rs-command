@@ -6,8 +6,9 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 //! RAII permit for a queued or pending retry timer.
-use qubit_atomic::atomic::primitive::AtomicUsize;
 use std::sync::Arc;
+
+use qubit_atomic::atomic::primitive::AtomicUsize;
 
 /// Holds one shared in-flight retry timer slot until the message is completed
 /// or discarded.

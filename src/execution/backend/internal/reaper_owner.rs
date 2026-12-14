@@ -47,6 +47,7 @@ impl ReaperOwner {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
     use qubit_atomic::atomic::primitive::AtomicBool;
 
     use super::ReaperOwner;

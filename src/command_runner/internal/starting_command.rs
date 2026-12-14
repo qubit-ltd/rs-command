@@ -351,7 +351,6 @@ mod tests {
     use std::sync::mpsc;
 
     use qubit_atomic::atomic::primitive::AtomicBool;
-
     use qubit_clock::TimeError;
 
     use super::super::managed_child_process::ManagedChildProcess;
@@ -612,8 +611,8 @@ mod tests {
 
         let completed_without_endpoint_drop = completed.recv_timeout(Duration::from_millis(150)).is_ok();
         if !completed_without_endpoint_drop {
-            // Release the owner even after a regression so the test never strands a reaper
-            // worker.
+            // Release the owner even after a regression so the test never
+            // strands a reaper worker.
             bridge.request_output_stop();
             completed
                 .recv_timeout(Duration::from_secs(2))
@@ -746,7 +745,8 @@ mod tests {
         let all_helpers_cancelled = cancellations_seen.load() == 3;
         assert!(!lease_released.load());
 
-        // Always release test helpers so a regression cannot strand the reaper worker.
+        // Always release test helpers so a regression cannot strand the reaper
+        // worker.
         force_release.store(true);
         completed
             .recv_timeout(Duration::from_secs(3))

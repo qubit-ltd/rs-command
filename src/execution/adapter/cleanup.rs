@@ -7,10 +7,10 @@
 // =============================================================================
 //! Single bounded worker retains unresolved cleanup owners through handoff.
 use std::sync::Arc;
-use qubit_atomic::atomic::primitive::AtomicUsize;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::sync_channel;
 
+use qubit_atomic::atomic::primitive::AtomicUsize;
 use qubit_operation::OperationId;
 use qubit_operation::SettlementReport;
 use qubit_operation::SettlementStatus;
@@ -189,6 +189,7 @@ mod tests {
     use qubit_operation::OperationOutcome;
 
     use super::RecoveryItem;
+    use super::RecoverySender;
     use super::recovery_settlement;
     use super::start_recovery_worker;
     use crate::execution::adapter::CommandControl;
@@ -197,6 +198,46 @@ mod tests {
     use crate::execution::contracts::RecoveryOwner;
     use crate::execution::contracts::RecoveryRetryError;
     use crate::execution::contracts::ReservationLease;
+
+    #[test]
+    fn test_recovery_sender_test_send_rolls_back_on_disconnect() {
+        let manager = OperationManager::new(Default::default()).unwrap();
+        let mut operation = manager
+            .try_submit(OperationOptions::default(), |_| Ok::<_, ()>(()))
+            .unwrap();
+        assert!(matches!(
+            operation.wait_outcome().unwrap(),
+            OperationOutcome::Succeeded(())
+        ));
+        let id = operation.id();
+        operation.wait_settlement().unwrap();
+
+        let control = Arc::new(CommandControl::default());
+        assert!(control.bind(id));
+        let observer = Arc::new(OperationObserverSlot::default());
+        observer.set(operation.observer());
+        let item = RecoveryItem {
+            owner: Box::new(CompleteOwner {
+                _lease: Mutex::new(None),
+                evidence: RecoveryEffectEvidence::default(),
+            }),
+            control,
+            id,
+            observer,
+        };
+
+        let (sender, receiver) = mpsc::sync_channel(1);
+        drop(receiver);
+        let recovery = RecoverySender::new(sender, 1);
+        let error = recovery.send(item).unwrap_err();
+
+        assert_eq!(error.0.id, id, "failed send should return the original item");
+        assert_eq!(
+            recovery.outstanding().load(),
+            0,
+            "failed send should roll back its reservation"
+        );
+    }
 
     struct BlockingDrop {
         started: mpsc::SyncSender<()>,

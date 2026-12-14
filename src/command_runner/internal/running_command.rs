@@ -704,10 +704,9 @@ mod tests {
     use std::time::Duration;
     use std::time::Instant;
 
+    use process_wrap::std::ChildWrapper;
     use qubit_atomic::atomic::primitive::AtomicBool;
     use qubit_atomic::atomic::primitive::AtomicUsize;
-
-    use process_wrap::std::ChildWrapper;
     use qubit_clock::ClockDomain;
     use qubit_clock::ManualMonotonicClock;
     use qubit_clock::MonotonicClock;

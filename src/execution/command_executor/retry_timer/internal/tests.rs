@@ -7,11 +7,12 @@
 // =============================================================================
 use std::future::Future;
 use std::sync::Arc;
-use qubit_atomic::atomic::primitive::AtomicUsize;
 use std::task::Context;
 use std::task::Poll;
 use std::task::Wake;
 use std::task::Waker;
+
+use qubit_atomic::atomic::primitive::AtomicUsize;
 
 use super::retry_delay::RetryDelay;
 use super::retry_timer::RetryTimer;
@@ -261,7 +262,7 @@ fn test_retry_delay_production_timer_wakes_and_completes() {
     let (tx, rx) = std::sync::mpsc::channel();
     let waker = Waker::from(Arc::new(NotifyWake(tx)));
     let mut cx = Context::from_waker(&waker);
-    let mut delay = Box::pin(RetryDelay::new());
+    let mut delay = std::pin::pin!(RetryDelay::new());
 
     assert!(delay.as_mut().poll(&mut cx).is_pending());
     rx.recv_timeout(std::time::Duration::from_secs(2))

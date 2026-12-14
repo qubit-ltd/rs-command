@@ -6,9 +6,10 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 
-use qubit_atomic::atomic::primitive::AtomicBool;
 use std::sync::mpsc::SyncSender;
 use std::sync::mpsc::sync_channel;
+
+use qubit_atomic::atomic::primitive::AtomicBool;
 
 use super::DeferredReaperOwner;
 use super::HandoffFailure;
@@ -221,10 +222,10 @@ impl ReaperObserver {
 mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Duration;
 
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use qubit_operation::OperationManager;
     use qubit_operation::OperationOptions;
     use qubit_operation::OperationOutcome;

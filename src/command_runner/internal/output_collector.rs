@@ -626,7 +626,6 @@ mod tests {
     use std::time::Duration;
 
     use qubit_atomic::atomic::primitive::AtomicBool;
-
     use qubit_clock::TimeError;
     use qubit_clock::TimerUnavailableError;
 

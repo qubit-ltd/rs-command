@@ -155,7 +155,8 @@ impl CommandResourceRunOptions {
             ));
         }
 
-        // Reserve every manager cleanup slot before registration or any truncation.
+        // Reserve every manager cleanup slot before registration or any
+        // truncation.
         let mut reservations = Vec::with_capacity(files.len());
         for _ in 0..files.len() {
             match scope.reserve_resource() {

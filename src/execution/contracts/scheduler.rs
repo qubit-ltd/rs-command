@@ -56,9 +56,9 @@ pub trait Scheduler: Send + Sync {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
-        use std::task::Waker;
+    use std::task::Waker;
 
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use qubit_operation::ClockDomainId;
     use qubit_operation::ClockSource;
     use qubit_operation::ContextOptions;

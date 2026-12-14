@@ -1627,7 +1627,7 @@ fn futures_lite_block_on<F: std::future::Future>(future: F) -> F::Output {
 
     let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
     let mut context = std::task::Context::from_waker(&waker);
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     loop {
         if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
             return value;
@@ -1990,11 +1990,12 @@ fn spawn_domain_workers_with(
 mod retry_wait_tests {
     use std::future::Future;
     use std::sync::Arc;
-    use qubit_atomic::atomic::primitive::AtomicU64;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::task::Context;
     use std::task::Poll;
     use std::task::Waker;
+
+    use qubit_atomic::atomic::primitive::AtomicU64;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
 
     struct CountWake(AtomicUsize);
 
@@ -2051,7 +2052,7 @@ mod retry_wait_tests {
     #[test]
     fn test_retry_wait_observes_operation_cancellation() {
         let context = OperationContext::new(ContextOptions::default()).unwrap();
-        let mut retry = Box::pin(wait_retry_tick(Some(context.clone())));
+        let mut retry = std::pin::pin!(wait_retry_tick(Some(context.clone())));
         let waker = Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert!(retry.as_mut().poll(&mut cx).is_pending());
@@ -2075,7 +2076,7 @@ mod retry_wait_tests {
             budget: None,
         })
         .unwrap();
-        let mut retry = Box::pin(wait_retry_tick(Some(context.clone())));
+        let mut retry = std::pin::pin!(wait_retry_tick(Some(context.clone())));
         let waker = Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert!(retry.as_mut().poll(&mut cx).is_pending());
@@ -2102,7 +2103,7 @@ mod retry_wait_tests {
         let context = OperationContext::new(ContextOptions::default()).unwrap();
         let reason =
             crate::execution::CommandSubmitFailureReason::Capacity(crate::execution::CapacityFailure::ActiveFull);
-        let mut wait = Box::pin(wait_retryable_async(
+        let mut wait = std::pin::pin!(wait_retryable_async(
             scheduler.clone(),
             0,
             &reason,
@@ -2228,7 +2229,7 @@ mod retry_wait_tests {
             ..Default::default()
         })
         .unwrap();
-        let mut rejected = Box::pin(wait_retryable_async(full.clone(), 0, &busy, None));
+        let mut rejected = std::pin::pin!(wait_retryable_async(full.clone(), 0, &busy, None));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(matches!(
             rejected.as_mut().poll(&mut cx),
@@ -2241,7 +2242,7 @@ mod retry_wait_tests {
             ..Default::default()
         })
         .unwrap();
-        let mut waiting = Box::pin(wait_retryable_async(scheduler.clone(), 0, &busy, None));
+        let mut waiting = std::pin::pin!(wait_retryable_async(scheduler.clone(), 0, &busy, None));
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         assert_eq!(scheduler.snapshot().waiters, 1);
         scheduler.close_admission();
@@ -2268,7 +2269,7 @@ mod retry_wait_tests {
         let second_waker = Waker::from(second.clone());
         let mut first_cx = Context::from_waker(&first_waker);
         let mut second_cx = Context::from_waker(&second_waker);
-        let mut wait = Box::pin(wait_capacity_async(scheduler.clone(), 0, None));
+        let mut wait = std::pin::pin!(wait_capacity_async(scheduler.clone(), 0, None));
 
         assert!(wait.as_mut().poll(&mut first_cx).is_pending());
         assert_eq!(scheduler.snapshot().waiters, 1);
@@ -2294,7 +2295,7 @@ mod retry_wait_tests {
         })
         .unwrap();
         let reservation = scheduler.try_reserve(0).unwrap();
-        let mut wait = Box::pin(wait_capacity_async(scheduler.clone(), 0, None));
+        let mut wait = std::pin::pin!(wait_capacity_async(scheduler.clone(), 0, None));
         let mut cx = Context::from_waker(Waker::noop());
 
         assert!(wait.as_mut().poll(&mut cx).is_pending());
@@ -2335,7 +2336,7 @@ mod retry_wait_tests {
             budget: None,
         })
         .unwrap();
-        let mut wait = Box::pin(wait_capacity_async(scheduler.clone(), 0, Some(context.clone())));
+        let mut wait = std::pin::pin!(wait_capacity_async(scheduler.clone(), 0, Some(context.clone())));
         let mut cx = Context::from_waker(Waker::noop());
 
         assert!(wait.as_mut().poll(&mut cx).is_pending());
@@ -2366,7 +2367,7 @@ mod retry_wait_tests {
         .unwrap();
         let reservation = scheduler.try_reserve(0).unwrap();
         let context = OperationContext::new(ContextOptions::default()).unwrap();
-        let mut wait = Box::pin(wait_capacity_async(scheduler.clone(), 0, Some(context.clone())));
+        let mut wait = std::pin::pin!(wait_capacity_async(scheduler.clone(), 0, Some(context.clone())));
         let mut cx = Context::from_waker(Waker::noop());
 
         assert!(wait.as_mut().poll(&mut cx).is_pending());
@@ -2400,7 +2401,7 @@ mod retry_wait_tests {
             budget: None,
         })
         .unwrap();
-        let mut wait = Box::pin(wait_capacity_async(scheduler.clone(), 0, Some(context.clone())));
+        let mut wait = std::pin::pin!(wait_capacity_async(scheduler.clone(), 0, Some(context.clone())));
 
         assert!(wait.as_mut().poll(&mut cx).is_pending());
         assert_eq!(scheduler.snapshot().waiters, 1);
@@ -2429,7 +2430,7 @@ mod retry_wait_tests {
         .unwrap();
         let reservation = scheduler.try_reserve(0).unwrap();
         scheduler.close_admission();
-        let mut wait = Box::pin(wait_capacity_async(scheduler.clone(), 0, None));
+        let mut wait = std::pin::pin!(wait_capacity_async(scheduler.clone(), 0, None));
         let mut cx = Context::from_waker(Waker::noop());
 
         assert!(matches!(
@@ -2457,7 +2458,7 @@ mod retry_wait_tests {
             budget: None,
         })
         .unwrap();
-        let mut wait = Box::pin(wait_capacity_async(scheduler.clone(), 0, Some(context)));
+        let mut wait = std::pin::pin!(wait_capacity_async(scheduler.clone(), 0, Some(context)));
         assert!(wait.as_mut().poll(&mut cx).is_pending());
         assert_eq!(scheduler.snapshot().waiters, 1);
         clock.ticks.store_seq_cst(5);
@@ -2480,12 +2481,12 @@ mod retry_wait_tests {
 mod worker_start_tests {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use qubit_atomic::atomic::primitive::AtomicU64;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::task::Waker;
     use std::thread;
     use std::time::Duration;
 
+    use qubit_atomic::atomic::primitive::AtomicU64;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use qubit_operation::ClockDomainId;
     use qubit_operation::ClockSource;
     use qubit_operation::ContextOptions;
@@ -3686,7 +3687,7 @@ mod command_executor_api_tests {
         fn block_on<F: Future>(future: F) -> F::Output {
             let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
             let mut context = Context::from_waker(&waker);
-            let mut future = Box::pin(future);
+            let mut future = std::pin::pin!(future);
             loop {
                 if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
                     return value;

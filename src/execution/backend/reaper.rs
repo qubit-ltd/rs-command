@@ -238,11 +238,11 @@ fn worker_loop(receiver: std::sync::Arc<std::sync::Mutex<Receiver<ReaperOwner>>>
 mod tests {
     use std::io;
     use std::sync::Arc;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::sync::mpsc::sync_channel;
     use std::thread;
     use std::time::Duration;
 
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use qubit_operation::OperationManager;
     use qubit_operation::OperationOptions;
     use qubit_operation::OperationOutcome;
@@ -345,11 +345,7 @@ mod tests {
             .expect_err("the injected first startup attempt must fail");
         assert_eq!(returned.kind, super::HandoffFailureKind::StartFailed);
         assert_eq!(attempts.load_seq_cst(), 1);
-        assert_eq!(
-            cleanups.load_seq_cst(),
-            0,
-            "failed handoff must return the live owner"
-        );
+        assert_eq!(cleanups.load_seq_cst(), 0, "failed handoff must return the live owner");
 
         reaper
             .handoff(returned.owner)

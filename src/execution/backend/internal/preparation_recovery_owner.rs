@@ -35,17 +35,19 @@ impl RecoveryOwner for PreparationRecoveryOwner {
         };
         drop(failure);
         drop(scope);
-        // Keep the capacity lease alive until T6 observes the upstream scope's final
-        // settlement and removes this accepted recovery owner from its store.
+        // Keep the capacity lease alive until T6 observes the upstream scope's
+        // final settlement and removes this accepted recovery owner from its
+        // store.
         Ok(())
     }
 
     /// Performs the is complete step in the managed command execution
     /// lifecycle.
     fn is_complete(&self) -> bool {
-        // This is only the owner handoff state. T6 must continue retaining this owner
-        // (and its capacity lease) until the upstream scope report is observed;
-        // only that report proves the partial resource cleanup outcome.
+        // This is only the owner handoff state. T6 must continue retaining this
+        // owner (and its capacity lease) until the upstream scope report is
+        // observed; only that report proves the partial resource cleanup
+        // outcome.
         self.retained
             .lock()
             .unwrap_or_else(|error| error.into_inner())

@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::Mutex;
-use qubit_atomic::atomic::primitive::AtomicU64;
 use std::task::Waker;
 
+use qubit_atomic::atomic::primitive::AtomicU64;
 use qubit_operation::OperationContext;
 use qubit_operation::StopReason;
 
@@ -504,7 +504,8 @@ impl BoundedScheduler {
                         if !recover_timeout_callback_panics {
                             std::panic::resume_unwind(payload);
                         }
-                        // The panic hook has already reported this callback panic.
+                        // The panic hook has already reported this callback
+                        // panic.
                         drop(payload);
                     }
                     s = self.0.state.lock().unwrap();
@@ -771,8 +772,9 @@ fn next_job_position(s: &State, c: &CommandExecutionConfig) -> Option<usize> {
     } else {
         return None;
     };
-    // A job awaiting its Timeout callback retains its FIFO position; later accepted
-    // jobs cannot overtake it while the callback is running outside the state lock.
+    // A job awaiting its Timeout callback retains its FIFO position; later
+    // accepted jobs cannot overtake it while the callback is running outside
+    // the state lock.
     if timeout_pending {
         return None;
     }
@@ -882,8 +884,6 @@ impl Scheduler for BoundedScheduler {
 mod tests {
     use std::future::Future;
     use std::sync::Arc;
-    use qubit_atomic::atomic::primitive::AtomicU64;
-    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::task::Context;
     use std::task::Poll;
     use std::task::Wake;
@@ -891,6 +891,8 @@ mod tests {
     use std::time::Duration;
     use std::time::Instant;
 
+    use qubit_atomic::atomic::primitive::AtomicU64;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use qubit_operation::ClockDomainId;
     use qubit_operation::ClockSource;
     use qubit_operation::ContextOptions;
@@ -1177,7 +1179,7 @@ mod tests {
             budget: None,
         })
         .unwrap();
-        let mut deadline_signal = Box::pin(context.deadline_signal().expect("context should have a deadline"));
+        let mut deadline_signal = std::pin::pin!(context.deadline_signal().expect("context should have a deadline"));
         let waker = Waker::noop().clone();
         let mut task_context = Context::from_waker(&waker);
         assert!(deadline_signal.as_mut().poll(&mut task_context).is_pending());
@@ -1214,10 +1216,7 @@ mod tests {
             "enqueue rejection must return the reservation with its accounted input bytes",
         );
         (failure.job.run)(failure.permit);
-        assert!(
-            invoked.load_seq_cst(),
-            "rejected enqueue must return the original job"
-        );
+        assert!(invoked.load_seq_cst(), "rejected enqueue must return the original job");
         assert_eq!((scheduler.snapshot().active, scheduler.snapshot().input_bytes), (0, 0));
     }
 
