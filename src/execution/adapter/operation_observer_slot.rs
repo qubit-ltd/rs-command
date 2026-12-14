@@ -79,6 +79,20 @@ mod tests {
     }
 
     #[test]
+    fn test_try_get_reports_absence_then_returns_published_observer() {
+        let slot = OperationObserverSlot::default();
+        assert!(slot.try_get().is_none(), "an unpublished slot should remain empty");
+
+        let (observer, expected_id) = completed_observer();
+        slot.set(observer);
+
+        assert_eq!(
+            slot.try_get().expect("published observer should be available without waiting").id(),
+            expected_id
+        );
+    }
+
+    #[test]
     fn test_wait_blocks_until_observer_is_published_and_returns_its_identity() {
         let (observer, expected_id) = completed_observer();
         let slot = Arc::new(OperationObserverSlot::default());

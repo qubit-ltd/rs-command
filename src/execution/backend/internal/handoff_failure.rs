@@ -52,3 +52,27 @@ impl HandoffFailure {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::HandoffFailure;
+    use super::HandoffFailureKind;
+    use super::ReaperOwner;
+
+    #[test]
+    fn test_debug_reports_handoff_kind_and_raw_os_code_without_error_text() {
+        let source = std::io::Error::from_raw_os_error(5);
+        let source_text = source.to_string();
+        let failure = HandoffFailure {
+            kind: HandoffFailureKind::StartFailed,
+            owner: ReaperOwner::new(|| {}),
+            source: Some(source),
+        };
+
+        let debug = format!("{failure:?}");
+
+        assert!(debug.contains("StartFailed"));
+        assert!(debug.contains("raw_os_error: Some(5)"));
+        assert!(!debug.contains(&source_text));
+    }
+}
