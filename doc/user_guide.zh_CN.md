@@ -102,11 +102,15 @@ fn observe_stopped_command(
 
 等待式提交首次执行时会捕获父进程目录，managed stdin 和 tee 的相对路径以此为基准；准入重试和 manager Busy 重试会沿用同一基准。子进程工作目录单独选择，command override 优先于 runner 默认值。若需要以新的 cwd 作为相对路径基准，请传绝对路径或创建新的提交。Windows drive-relative 路径保留平台语义。请求快照中的兼容字段 `environment` 为空；子进程仍在启动时继承环境，并应用显式清空、删除和覆盖设置。
 
-资源提交先在登记前检查互斥配置，再于最终 commit 阶段检查实际打开句柄的文件身份，确认无冲突后才截断或启动进程。owned stdin 不能和命令的文件或字节 stdin 并用；请选择一种输入来源。session stdin 不能和文件 stdin 并用，但仍支持相应的字节前缀。tee 路径可能在后续 commit 错误前已创建；若某个 sink 截断后才失败，较早处理的 sink 可能已改变。resource-backed 路径冲突在预检和最终句柄校验时统一归类为 `FilePreparationFailed`，阶段为 `Validation`、source kind 为 `InvalidInput`；stdin/stdout 冲突方向为 `Stdout`，stdin/stderr 与 stdout/stderr 冲突方向为 `Stderr`。路径 stdin 的打开失败或非普通文件同样归类为 `FilePreparationFailed`，方向为 `Stdin`。tee 校验失败的阶段为 `Validation`，方向为 `Stdout` 或 `Stderr`，实际 `set_len` 截断失败则使用 `Truncation` 和对应方向。可用的原始 I/O source 保留在 `CommandErrorReason::FilePreparationFailed` 中。需读取资源登记时保留的 manager 分类时，调用 `CommandError::resource_registration_error_kind()`。曾按 `OpenInputFailed` 或 `OpenOutputFailed` 匹配 resource-backed 准备失败的调用方，应改查 `FilePreparationFailed`，并读取阶段、方向及 source。普通路径型 legacy 错误保持原分类。
+资源准备先检查互斥的 I/O 配置，再登记 owned 句柄。随后 runner 打开命令路径输入，并将最终句柄与已登记资源及配置的输出路径校验。最终启动授权通过后，commit 才打开输出 tee 路径、校验其最终句柄身份、先截断 stdout 再截断 stderr，并在 spawn 前附接 stdin。owned stdin 不能和命令的文件或字节 stdin 并用；请选择一种输入来源。session stdin 不能和文件 stdin 并用，但仍支持相应的字节前缀。如果命令路径 stdin 缺失，失败可能发生在 owned stdout 已登记之后；由于 operation 已受理，调用方应通过 settlement 观察释放，已登记的 stdout 句柄不会在 submit failure 中返还。接纳前的拒绝会在 submit failure 中返还原资源输入。tee 路径可能在后续 commit 错误前已创建；若某个 sink 截断后才失败，较早处理的 sink 可能已改变。
+
+resource-backed 路径冲突在预检和最终句柄校验时统一归类为 `FilePreparationFailed`，阶段为 `Validation`、source kind 为 `InvalidInput`；stdin/stdout 冲突方向为 `Stdout`，stdin/stderr 与 stdout/stderr 冲突方向为 `Stderr`。例如，共享资源字节上限为 10、已有 reservation 使用 8、新资源请求估算为 3 时，提交会立即在 submit failure 中返回 `CapacityFailure::InputBytesExceeded`，并通过失败中的 resource options 返还原文件句柄。四个资源等待入口——同步根入口、同步 scoped 入口、异步根入口和异步 scoped 入口——都会重试容量已满和 manager `Busy`；输入字节预算超限在同步与异步路径中都不会重试。
+
+路径 stdin 的打开失败或非普通文件同样归类为 `FilePreparationFailed`，方向为 `Stdin`。tee 校验失败的阶段为 `Validation`，方向为 `Stdout` 或 `Stderr`，实际 `set_len` 截断失败则使用 `Truncation` 和对应方向。可用的原始 I/O source 保留在 `CommandErrorReason::FilePreparationFailed` 中。需读取资源登记时保留的 manager 分类时，调用 `CommandError::resource_registration_error_kind()`。曾按 `OpenInputFailed` 或 `OpenOutputFailed` 匹配 resource-backed 准备失败的调用方，应改查 `FilePreparationFailed`，并读取阶段、方向及 source。普通路径型 legacy 错误保持原分类。
 
 进程启动前已接受的停止会通过 operation handle 返回 `OperationOutcome::Stopped`；等待 settlement 后，可在具体 command handle 上调用 `take_stop_diagnostic()` 取得可选诊断。收集型 `run_managed*` 入口仍按既有映射返回 `CommandError`。对单个 operation 发出的 stop 只影响该 operation。若要停止多个运行，可给它们传入同一个 `CommandCancellation` 的 clone，再由应用调用共享 token 的 `cancel()`。每次运行首次接受的停止原因会保持为主原因，后续 stop 信号不会替换它。
 
-正常情况下，reaper 接纳清理 owner，并在实际清理完成后释放。共享队列有界：队列满时 handoff 会退避后重试，不会把队列满误判为服务断连。若 reaper 首次启动失败，或已运行的 pool 断连且仅有的一次替换尝试也失败，backend 会保留清理 owner，并先发布已选定的 operation outcome，再由当前有界执行 worker 执行本地清理。因此 outcome 可能先于本地清理完成，settlement 仍可能 pending。已由 executor recovery 接纳的 owner 使用现有有界 recovery worker 执行服务恢复和本地 fallback；操作系统清理未完成时，该 worker 可能继续等待。只有真实清理完成后才发布 release；lease 会保留到上游 settlement 完成。继续观察 settlement 或 shutdown，确认资源释放状态。
+正常情况下，reaper 接纳清理 owner，并在实际清理完成后释放。共享队列有界：队列满时 handoff 会退避后重试，不会把队列满误判为服务断连。若 reaper 首次启动失败，或已运行的 pool 断连且仅有的一次替换尝试也失败，backend 会保留清理 owner，并先发布已选定的 operation outcome，再由当前有界执行 worker 执行本地清理。因此 outcome 可能先于本地清理完成，settlement 仍可能 pending。已被 executor recovery 接纳的 owner 由其有界 recovery worker 推进。recovery store 已满（`CapacityExceeded`）时，当前 execution worker 保留 owner，退避后重试 handoff。store 不可用（`StoreUnavailable`）时，该 execution worker 会在发布已选定的 outcome 后执行本地清理。任一清理 worker 都可能在等待操作系统完成真实清理时持续占用。只有真实清理完成后才发布 release；lease 会保留到上游 settlement 完成。继续观察 settlement 或 shutdown，确认资源释放状态。
 
 带 scope 的容量等待观察到 scope stop 时返回 `AdmissionError::Stopped`，deadline 到期时返回 `CapacityFailure::DeadlineExpired`。waiter 注册后若 executor 关闭，该等待以 `Capacity(Closed)` 结束；同一次等待判断按 deadline、scope stop、关闭的顺序处理同时可见的状态。`CommandSubmitFailureReason::Wait(CommandSubmitWaitFailure)` 区分 `WaiterLimit` 与 `Timer(RetryTimerFailure)`。计时器启动失败和队列满发生在接收请求前；`Disconnected` 也可能在请求已成功入队后因 timer worker 退出而发生。无论哪种情况，submit failure 都会保留原 runner、command 和 options，包括 owned 文件输入。`max_waiters` 同时覆盖本地容量等待和 manager `Busy` 等待。穷举匹配提交失败原因时，需处理该分支。
 
@@ -491,10 +495,10 @@ let powershell = Command::new("powershell")
 | 策略结果 | `UnexpectedExit`、`OutputTruncated`、`TimedOut`、`Cancelled`、`CancelledBeforeStart` | 检查状态、配置策略、保留输出和流完整性标志。 |
 
 runner 会在等待子进程及子进程退出后的继承输出管道时轮询 stdout/stderr reader。若读取失败先于
-其他终态被观察到，runner 会停止子进程；成功终止后，携带 collector 的原始 `ReadOutputFailed`
-错误和已保留的部分输出返回。若终止失败，进程控制错误仍是主错误，reader 错误保留为清理信息。
-同一流中更早发生的 tee 写入失败仍按现有 collector 顺序作为主错误。预算、
-子进程等待、取消、超时和时钟事件在已选定后保留原有优先级。managed 执行按所选
+其他终态被观察到，runner 会停止子进程；成功终止后，所选流的 `ReadOutputFailed` 作为主输出错误返回。
+同一流中更早发生的 tee 写入失败按 collector 现有顺序优先；peer stream 的错误记录在 cleanup failures，
+两侧已捕获的部分字节都会保留。若终止失败，进程控制错误仍是主错误，reader 错误保留为清理信息。
+预算、子进程等待、取消、超时和时钟事件在已选定后保留原有优先级。managed 执行按所选
 `ProcessTreePolicy` 处理：默认 `Managed` 管理进程树，显式 `DirectChild` 只停止直接子进程。
 旧 `run`/`run_with` 在未配置 timeout、cancellation 和总输出预算时使用自适应 1–10 ms 间隔轮询；仅配置 cancellation 或总输出预算时使用固定 10 ms 间隔，有 timeout 时则按剩余 timeout 与自适应间隔中的较短者等待。配置 timeout、cancellation 或总输出预算时会尝试管理进程树。否则只停止直接子进程。reader 故障本身不会为旧入口启用进程树管理。读取错误先于
 deadline 被观察到时，结果可能从原先的 `TimedOut` 变为 `ReadOutputFailed`；依赖错误类别重试的

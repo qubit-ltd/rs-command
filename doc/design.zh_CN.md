@@ -155,10 +155,10 @@ runner 会进入 stderr join。该截止时间不保证后续 join 或整个调�
 收尾采样时钟失败以 `Time` 保留；降级 helper 错误时同时移动可用输出。
 `KillFailed` 和 `CancelFailed` 已移除，清理失败不再改变超时或取消的主错误类别。runner
 会在等待子进程及子进程退出后的继承输出管道时轮询 stdout/stderr reader。若读取失败先于
-其他终态被观察到，runner 会停止子进程；成功终止后，携带 collector 的原始读取错误和已保留
-输出返回。若进程终止失败，进程控制错误仍是主错误，reader 错误保留为清理信息。
-同一流中更早发生的 tee 写入失败仍按现有 collector 顺序作为主错误。预算、子进程等待、取消、
-超时和时钟事件保留已选定的优先级。managed 执行按所选 `ProcessTreePolicy` 终止：默认 `Managed` 管理进程树，显式 `DirectChild` 只停止直接子进程。旧 `run`/`run_with` 在未配置 timeout、cancellation 和总输出预算时使用自适应 1–10 ms 间隔轮询；仅配置 cancellation 或总输出预算时使用固定 10 ms 间隔，有 timeout 时按剩余 timeout 与自适应间隔中的较短者等待。配置 timeout、cancellation 或总输出预算时会尝试管理进程树；否则只停止直接子进程。旧入口不会仅因 reader 故障而启用进程树管理。读取错误先于 deadline 被观察到时，
+其他终态被观察到，runner 会停止子进程；成功终止后，所选流的读取错误作为主输出错误返回；同一流中
+更早发生的 tee 写入失败仍按 collector 顺序优先。peer stream 的错误放入 cleanup failures，两侧已捕获的
+部分字节都会保留。若进程终止失败，进程控制错误仍是主错误，reader 错误保留为清理信息。预算、子进程等待、取消、
+超时和时钟事件保留其启动终止时已有的优先级。managed 执行按所选 `ProcessTreePolicy` 终止：默认 `Managed` 管理进程树，显式 `DirectChild` 只停止直接子进程。旧 `run`/`run_with` 在未配置 timeout、cancellation 和总输出预算时使用自适应 1–10 ms 间隔轮询；仅配置 cancellation 或总输出预算时使用固定 10 ms 间隔，有 timeout 时按剩余 timeout 与自适应间隔中的较短者等待。配置 timeout、cancellation 或总输出预算时会尝试管理进程树；否则只停止直接子进程。旧入口不会仅因 reader 故障而启用进程树管理。读取错误先于 deadline 被观察到时，
 结果可能从原先的 `TimedOut` 变为 `ReadOutputFailed`。进程终止和普通文件 I/O 不属于硬截止
 时间保证。使用部分输出时，应同时检查主错误、清理失败和流完整性标志。
 
@@ -306,6 +306,6 @@ resource-backed 路径身份冲突统一使用公开的 `FilePreparationFailed` 
 
 进程 reaper 使用四个 worker 和有界共享队列。正常情况下，reaper 接纳 owner 并在实际清理完成后释放。reaper 队列满时会退避后重试交接，不会被视为服务断连。首次启动失败，或运行中断连且仅有的一次替换尝试仍失败时，observer 会保留本地清理 owner。runner 返回后，backend 先通过 `take_local_cleanup_owner` 取出该 owner，再发布已选定的 outcome，随后调用 `finish_backend_tail`，由当前有界 domain worker 执行本地清理。因此 outcome 可先于本地清理完成，settlement 仍可能 pending。成功交给 executor recovery 的 owner 由独立的有界 recovery worker 推进。recovery 交接遇到 `CapacityExceeded` 时，domain worker 保留 owner 并退避重试交接；遇到 `StoreUnavailable` 时，owner 返回该 worker，在 outcome 发布后执行本地清理。负责清理的 worker 可能在等待操作系统完成实际清理时持续占用。只有真实清理完成后才发布 release。lease 会保留到上游 settlement 完成。服务正常时，executor recovery 以有界轮转步骤推进已接纳的 owner，避免单个 pending owner 阻塞其他可推进任务。
 
-受管文件处理分两阶段校验：先在资源登记前拒绝互斥配置，再在 commit 阶段比较最终打开句柄的实际身份。身份冲突会在截断和启动进程前拒绝。resource-backed 路径预检与最终句柄冲突统一映射为 `FilePreparationFailed(Validation, direction, InvalidInput)`：stdin/stdout 使用 `Stdout`，stdin/stderr 和 stdout/stderr 使用 `Stderr`。legacy 与普通路径型 managed 保留原专用冲突分类。owned stdin 与命令文件或字节 stdin 互斥，调用方需选定一种来源；session stdin 仍与文件 stdin 互斥，但保留字节前缀输入。tee 最终路径可能在后续错误前已经创建；若较早 sink 已截断，后续失败不会回滚。
+受管资源准备先校验互斥的 I/O 配置，再登记 owned resource 句柄。随后 runner 打开命令路径输入，并将最终句柄与已登记资源及配置的输出路径校验。最终启动授权通过后，commit 才打开输出 tee 路径、比较最终打开句柄的身份、先截断 stdout 再截断 stderr，并在 spawn 前附接 stdin。resource-backed 路径预检与最终句柄冲突统一映射为 `FilePreparationFailed(Validation, direction, InvalidInput)`：stdin/stdout 使用 `Stdout`，stdin/stderr 和 stdout/stderr 使用 `Stderr`。legacy 与普通路径型 managed 保留原专用冲突分类。owned stdin 与命令文件或字节 stdin 互斥，调用方需选定一种来源；session stdin 仍与文件 stdin 互斥，但保留字节前缀输入。如果命令路径 stdin 缺失，失败可能发生在 owned stdout 已登记之后；这是受理后的 operation 失败，调用方应通过 settlement 观察释放，而不会收到已登记句柄的返还。相反，接纳前的拒绝会在 submit failure 中返还原资源输入。tee 最终路径可能在后续错误前已经创建；若较早 sink 已截断，后续失败不会回滚。
 
 进程启动前已接受的 stop 会映射为 operation `Stopped`，并为具体 command handle 保留可选 runner 诊断；等待 settlement 后可取一次。收集型调用保留既有错误映射。executor 关闭时，已注册的容量等待或 manager Busy 等待以 `Capacity(Closed)` 结束。`max_waiters` 同时覆盖这两类等待；等待判断顺序为 deadline、scope stop、关闭、重试。计时器 worker 断连会沿现有 timer wait failure 路径返回。`max_diagnostics` 仅为兼容配置字段，不限制诊断存储。
