@@ -99,4 +99,9 @@ impl Bridge {
     pub(crate) fn wait_for_stdout_writer_for_test(&self) {
         self.output.wait_until_blocked();
     }
+
+    /// Waits until the stdin helper reaches the empty bridge receive in tests.
+    pub(crate) fn wait_for_stdin_reader_for_test(&self, timeout: std::time::Duration) -> bool {
+        self.input.wait_until_reader_blocked_for(timeout)
+    }
 }

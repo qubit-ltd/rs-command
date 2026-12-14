@@ -698,7 +698,7 @@ fn test_stopping_full_stdout_session_wakes_helper_and_preserves_queued_bytes() {
 
 #[cfg(unix)]
 #[test]
-fn test_stopping_empty_stdin_session_wakes_helper_before_settlement() {
+fn test_stopping_empty_stdin_session_reaches_settlement() {
     let manager = OperationManager::new(ManagerOptions::default()).expect("manager should start");
     let executor = CommandExecutor::new(manager, CommandExecutionConfig::default()).expect("executor should start");
     let mut session = block_on(CommandRunner::without_timeout().start_session(
@@ -712,7 +712,7 @@ fn test_stopping_empty_stdin_session_wakes_helper_before_settlement() {
     let mut operation = session.take_operation().expect("operation handle should be available");
 
     let ready = block_on(read_prefix(&mut stderr, b"ready".len())).expect("child readiness should be readable");
-    assert_eq!(ready, b"ready", "child readiness is the stop handshake");
+    assert_eq!(ready, b"ready", "child readiness should be readable before stop");
     assert_eq!(
         operation.request_stop(StopReason::UserCancelled),
         StopRequestStatus::Accepted,
