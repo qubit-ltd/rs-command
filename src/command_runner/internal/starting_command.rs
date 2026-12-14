@@ -651,7 +651,36 @@ mod tests {
                 .expect("buffer should accept one complete channel capacity");
         }
 
+        struct HelperCompletionGuard {
+            force_release: Arc<AtomicBool>,
+            completion: Option<std::sync::mpsc::Receiver<()>>,
+        }
+
+        impl HelperCompletionGuard {
+            fn release_and_confirm(&mut self) {
+                self.force_release.store(true);
+                self.completion
+                    .take()
+                    .expect("reaper completion receiver must be installed")
+                    .recv_timeout(Duration::from_secs(3))
+                    .expect("reaper should join every started helper");
+            }
+        }
+
+        impl Drop for HelperCompletionGuard {
+            fn drop(&mut self) {
+                self.force_release.store(true);
+                if let Some(completion) = self.completion.take() {
+                    let _ = completion.recv_timeout(Duration::from_secs(3));
+                }
+            }
+        }
+
         let force_release = Arc::new(AtomicBool::new(false));
+        let mut helper_completion = HelperCompletionGuard {
+            force_release: Arc::clone(&force_release),
+            completion: None,
+        };
         let cancellations_seen = Arc::new(AtomicUsize::new(0));
         let (stdout_cancel, stdout_token) = IoCancellation::pair().expect("stdout cancellation must initialize");
         let stdout_force_release = Arc::clone(&force_release);
@@ -716,6 +745,7 @@ mod tests {
         );
 
         let (observer, completed) = ReaperObserver::pair();
+        helper_completion.completion = Some(completed);
         let lease_released = Arc::new(AtomicBool::new(false));
         let lease_released_by_owner = Arc::clone(&lease_released);
         let lease = ReservationLease::new(move || lease_released_by_owner.store(true));
@@ -737,23 +767,22 @@ mod tests {
             None,
         ));
 
-        assert_eq!(error.kind(), CommandErrorKind::TimeFailed);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while cancellations_seen.load() < 3 && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        let all_helpers_cancelled = cancellations_seen.load() == 3;
-        assert!(!lease_released.load());
+        let pre_cleanup_assertions = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            assert_eq!(error.kind(), CommandErrorKind::TimeFailed);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while cancellations_seen.load() < 3 && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            assert!(!lease_released.load());
+            cancellations_seen.load() == 3
+        }));
 
-        // Always release test helpers so a regression cannot strand the reaper
-        // worker.
-        force_release.store(true);
-        completed
-            .recv_timeout(Duration::from_secs(3))
-            .expect("reaper should join every started helper");
+        // Release and confirm the reaper joined every helper before either
+        // successful assertions or a captured assertion panic can exit.
+        helper_completion.release_and_confirm();
 
         assert!(
-            all_helpers_cancelled,
+            pre_cleanup_assertions.expect("pre-cleanup test assertions should complete"),
             "reaper should cancel stdout, stderr, and stdin helpers"
         );
         assert!(observer.is_complete());
