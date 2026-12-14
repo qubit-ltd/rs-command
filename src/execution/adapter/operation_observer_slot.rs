@@ -87,7 +87,9 @@ mod tests {
         slot.set(observer);
 
         assert_eq!(
-            slot.try_get().expect("published observer should be available without waiting").id(),
+            slot.try_get()
+                .expect("published observer should be available without waiting")
+                .id(),
             expected_id
         );
     }
