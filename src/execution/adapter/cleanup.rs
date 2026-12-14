@@ -285,6 +285,7 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(1);
         let recovery = RecoverySender::new(sender, 2);
         recovery.try_send(make_item()).unwrap();
+        assert_eq!(recovery.outstanding().load(), 1, "first send reserves one outstanding item");
         let failed_item = make_item();
         let error = recovery.try_send(failed_item).unwrap_err();
         let item = match error {
