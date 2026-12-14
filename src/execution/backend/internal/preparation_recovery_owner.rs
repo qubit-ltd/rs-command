@@ -140,7 +140,10 @@ mod tests {
         }));
         assert!(poison.is_err());
 
-        assert!(owner.is_complete(), "an empty retained state is complete after poison recovery");
+        assert!(
+            owner.is_complete(),
+            "an empty retained state is complete after poison recovery"
+        );
         assert_eq!(
             owner.retry_cleanup().unwrap_err(),
             RecoveryRetryError::OwnerAlreadyConsumed,
