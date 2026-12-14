@@ -62,6 +62,16 @@ pub trait CommandExecutorApi {
     /// preparation or execution failures use operation outcome and recovery
     /// paths and do not promise unchanged files.
     ///
+    /// Resource preparation checks incompatible I/O configuration before
+    /// registration. The runner opens command path inputs and validates their
+    /// final handles against registered resources and configured output paths.
+    /// After final start authorization, commit opens output tee paths, checks
+    /// their final handle identities, truncates stdout before stderr, and
+    /// attaches stdin before spawn. A path-stdin failure after an owned stdout
+    /// was registered is an accepted-operation failure: observe release through
+    /// settlement. Admission rejection before acceptance returns the original
+    /// resource handles in the submit failure.
+    ///
     /// # Parameters
     /// * `runner`: Configures how the child process is launched and managed.
     /// * `command`: Describes the program, arguments, and standard stream
@@ -121,6 +131,16 @@ pub trait CommandExecutorApi {
     /// paths and do not promise unchanged files. The scope
     /// binds the operation to this executor group and supplies its context and
     /// deadline.
+    ///
+    /// Resource preparation checks incompatible I/O configuration before
+    /// registration. The runner opens command path inputs and validates their
+    /// final handles against registered resources and configured output paths.
+    /// After final start authorization, commit opens output tee paths, checks
+    /// their final handle identities, truncates stdout before stderr, and
+    /// attaches stdin before spawn. A path-stdin failure after an owned stdout
+    /// was registered is an accepted-operation failure: observe release through
+    /// settlement. Admission rejection before acceptance returns the original
+    /// resource handles in the submit failure.
     ///
     /// # Parameters
     /// * `scope`: Identifies the operation group and supplies its context and
@@ -220,6 +240,23 @@ pub trait CommandExecutorApi {
     /// execution failures use operation outcome and recovery paths and do not
     /// promise unchanged files.
     ///
+    /// Resource waits retry capacity-full and manager-busy refusals only.
+    /// For example, with a total byte limit of 10, 8 bytes already reserved,
+    /// and a new request estimated at 3 bytes, the call immediately returns
+    /// [`super::CapacityFailure::InputBytesExceeded`] in the submit failure,
+    /// with the original resource handles restored in its options. This applies
+    /// to blocking and async root and scoped wait entry points.
+    ///
+    /// Resource preparation checks incompatible I/O configuration before
+    /// registration. The runner opens command path inputs and validates their
+    /// final handles against registered resources and configured output paths.
+    /// After final start authorization, commit opens output tee paths, checks
+    /// their final handle identities, truncates stdout before stderr, and
+    /// attaches stdin before spawn. A path-stdin failure after an owned stdout
+    /// was registered is an accepted-operation failure: observe release through
+    /// settlement. Admission rejection before acceptance returns the original
+    /// resource handles in the submit failure.
+    ///
     /// # Parameters
     /// * `runner`: Configures how the child process is launched and managed.
     /// * `command`: Describes the program, arguments, and standard stream
@@ -255,6 +292,23 @@ pub trait CommandExecutorApi {
     /// or execution failures use operation outcome and recovery
     /// paths and do not promise unchanged files. The scope binds the operation
     /// to this executor group and supplies its context and deadline.
+    ///
+    /// Resource waits retry capacity-full and manager-busy refusals only.
+    /// For example, with a total byte limit of 10, 8 bytes already reserved,
+    /// and a new request estimated at 3 bytes, the call immediately returns
+    /// [`super::CapacityFailure::InputBytesExceeded`] in the submit failure,
+    /// with the original resource handles restored in its options. This applies
+    /// to blocking and async root and scoped wait entry points.
+    ///
+    /// Resource preparation checks incompatible I/O configuration before
+    /// registration. The runner opens command path inputs and validates their
+    /// final handles against registered resources and configured output paths.
+    /// After final start authorization, commit opens output tee paths, checks
+    /// their final handle identities, truncates stdout before stderr, and
+    /// attaches stdin before spawn. A path-stdin failure after an owned stdout
+    /// was registered is an accepted-operation failure: observe release through
+    /// settlement. Admission rejection before acceptance returns the original
+    /// resource handles in the submit failure.
     ///
     /// # Parameters
     /// * `scope`: Identifies the operation group and supplies its context and
@@ -324,6 +378,23 @@ pub trait CommandExecutorApi {
     /// failures use operation outcome and recovery paths and do not promise
     /// unchanged files.
     ///
+    /// Resource waits retry capacity-full and manager-busy refusals only.
+    /// For example, with a total byte limit of 10, 8 bytes already reserved,
+    /// and a new request estimated at 3 bytes, the call immediately returns
+    /// [`super::CapacityFailure::InputBytesExceeded`] in the submit failure,
+    /// with the original resource handles restored in its options. This applies
+    /// to blocking and async root and scoped wait entry points.
+    ///
+    /// Resource preparation checks incompatible I/O configuration before
+    /// registration. The runner opens command path inputs and validates their
+    /// final handles against registered resources and configured output paths.
+    /// After final start authorization, commit opens output tee paths, checks
+    /// their final handle identities, truncates stdout before stderr, and
+    /// attaches stdin before spawn. A path-stdin failure after an owned stdout
+    /// was registered is an accepted-operation failure: observe release through
+    /// settlement. Admission rejection before acceptance returns the original
+    /// resource handles in the submit failure.
+    ///
     /// # Parameters
     /// * `runner`: Configures how the child process is launched and managed.
     /// * `command`: Describes the program, arguments, and standard stream
@@ -360,6 +431,23 @@ pub trait CommandExecutorApi {
     /// preparation or execution failures use operation outcome and recovery
     /// paths and do not promise unchanged files. The scope binds the
     /// operation to this executor group and supplies its context and deadline.
+    ///
+    /// Resource waits retry capacity-full and manager-busy refusals only.
+    /// For example, with a total byte limit of 10, 8 bytes already reserved,
+    /// and a new request estimated at 3 bytes, the call immediately returns
+    /// [`super::CapacityFailure::InputBytesExceeded`] in the submit failure,
+    /// with the original resource handles restored in its options. This applies
+    /// to blocking and async root and scoped wait entry points.
+    ///
+    /// Resource preparation checks incompatible I/O configuration before
+    /// registration. The runner opens command path inputs and validates their
+    /// final handles against registered resources and configured output paths.
+    /// After final start authorization, commit opens output tee paths, checks
+    /// their final handle identities, truncates stdout before stderr, and
+    /// attaches stdin before spawn. A path-stdin failure after an owned stdout
+    /// was registered is an accepted-operation failure: observe release through
+    /// settlement. Admission rejection before acceptance returns the original
+    /// resource handles in the submit failure.
     ///
     /// # Parameters
     /// * `scope`: Identifies the operation group and supplies its context and
@@ -423,6 +511,16 @@ pub trait CommandExecutorApi {
     /// execution failures use operation outcome and recovery paths and do not
     /// promise unchanged files.
     ///
+    /// Resource preparation checks incompatible I/O configuration before
+    /// registration. The runner opens command path inputs and validates their
+    /// final handles against registered resources and configured output paths.
+    /// After final start authorization, commit opens output tee paths, checks
+    /// their final handle identities, truncates stdout before stderr, and
+    /// attaches stdin before spawn. A path-stdin failure after an owned stdout
+    /// was registered is an accepted-operation failure: observe release through
+    /// settlement. Admission rejection before acceptance returns the original
+    /// resource handles in the submit failure.
+    ///
     /// # Parameters
     /// * `runner`: Configures how the child process is launched and managed.
     /// * `command`: Describes the program, arguments, and standard stream
@@ -484,6 +582,16 @@ pub trait CommandExecutorApi {
     /// execution failures use operation outcome and recovery paths and do not
     /// promise unchanged files. The scope binds the operation to this executor
     /// group and supplies its context and deadline.
+    ///
+    /// Resource preparation checks incompatible I/O configuration before
+    /// registration. The runner opens command path inputs and validates their
+    /// final handles against registered resources and configured output paths.
+    /// After final start authorization, commit opens output tee paths, checks
+    /// their final handle identities, truncates stdout before stderr, and
+    /// attaches stdin before spawn. A path-stdin failure after an owned stdout
+    /// was registered is an accepted-operation failure: observe release through
+    /// settlement. Admission rejection before acceptance returns the original
+    /// resource handles in the submit failure.
     ///
     /// # Parameters
     /// * `scope`: Identifies the operation group and supplies its context and

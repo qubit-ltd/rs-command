@@ -234,12 +234,13 @@ error also moves its retained output into the primary error. `KillFailed` and
 because cleanup failed. The monitor polls completed stdout/stderr readers while
 waiting for the child and for inherited output pipes after child exit. If a read
 failure is observed before another terminal event, the runner stops the child and
-returns the collector's original read error with retained output. If process
+returns the selected stream's read error with retained output. If process
 termination fails, its process-control error remains primary and reader errors
-remain cleanup details. A tee write
-failure that happened earlier on the same stream remains primary under the existing
-collector ordering. Budget, child-wait, cancellation, timeout, and clock decisions
-retain their existing priority when already selected. Managed execution uses the selected `ProcessTreePolicy`: the default `Managed` policy manages the process tree, while explicit `DirectChild` stops only the direct child. Legacy `run`/`run_with` attempt process-tree management when timeout, cancellation, or a total output budget is configured. Otherwise they stop only the direct child. A reader failure alone does not enable process-tree management for legacy calls. A
+remain cleanup details. An earlier tee write failure on the selected stream
+remains primary under the existing collector ordering; an error from the peer
+stream is recorded in cleanup failures. Captured bytes from both streams are
+preserved, including partial captures. Budget, child-wait, cancellation, timeout,
+and clock decisions retain their existing priority when already selected. Managed execution uses the selected `ProcessTreePolicy`: the default `Managed` policy manages the process tree, while explicit `DirectChild` stops only the direct child. Legacy `run`/`run_with` attempt process-tree management when timeout, cancellation, or a total output budget is configured. Otherwise they stop only the direct child. A reader failure alone does not enable process-tree management for legacy calls. A
 failure observed before the deadline can therefore change a previous `TimedOut`
 result into `ReadOutputFailed`. Process termination and ordinary-file I/O are not
 hard-deadline operations. Callers using partial output should inspect the primary
@@ -467,6 +468,6 @@ stays alive until upstream settlement completes. During normal service,
 executor recovery advances accepted owners in bounded round-robin steps, so one
 pending owner does not prevent other ready owners from progressing.
 
-Managed file handling has two validation points: reject incompatible input configuration before resource registration, then compare the identities of the final opened handles at commit. Identity conflicts are rejected before truncation and process spawn. Owned stdin is exclusive with command file or byte stdin; callers choose one source. Session stdin remains exclusive with file stdin while byte-prefix input remains supported. Final tee paths may have been created before a later error, and truncation of an earlier sink is not rolled back if a later step fails.
+Managed resource preparation first validates incompatible I/O configuration, then registers the owned resource handles. The runner next opens command path inputs and validates the resulting handles against the registered resources and configured output paths. After final start authorization, commit opens output tee paths, compares their final opened-handle identities, truncates stdout before stderr, and attaches stdin before spawn. Owned stdin is exclusive with command file or byte stdin; callers choose one source. Session stdin remains exclusive with file stdin while byte-prefix input remains supported. A missing command path stdin can therefore fail after an owned stdout handle has already been registered: this is a post-acceptance operation failure, and callers observe release through settlement rather than receiving that registered handle back. By contrast, admission rejection before acceptance returns the original resource inputs in the submit failure. Tee paths may have been created before a later commit error, and truncation of an earlier sink is not rolled back if a later step fails.
 
 An accepted stop before process start maps to operation `Stopped` and preserves the optional runner diagnostic for the concrete command handle to take once after settlement. Collect-style calls retain their established error mapping. A registered capacity or manager-Busy waiter ends with `Capacity(Closed)` when the executor closes. `max_waiters` covers both waiter classes; wait decision precedence is deadline, scope stop, closure, then retry. Timer worker disconnection is surfaced through the existing timer wait failure path. `max_diagnostics` is a compatibility-only configuration field and does not bound diagnostic storage.
