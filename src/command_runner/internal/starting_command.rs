@@ -651,7 +651,15 @@ mod tests {
                 .expect("buffer should accept one complete channel capacity");
         }
 
+        struct ForceReleaseOnDrop(Arc<AtomicBool>);
+        impl Drop for ForceReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true);
+            }
+        }
+
         let force_release = Arc::new(AtomicBool::new(false));
+        let _force_release_on_unwind = ForceReleaseOnDrop(Arc::clone(&force_release));
         let cancellations_seen = Arc::new(AtomicUsize::new(0));
         let (stdout_cancel, stdout_token) = IoCancellation::pair().expect("stdout cancellation must initialize");
         let stdout_force_release = Arc::clone(&force_release);
