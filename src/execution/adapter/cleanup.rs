@@ -646,7 +646,7 @@ mod tests {
 
         let queued_control = queued_control.expect("queued recovery item should be accepted");
         assert!(OperationControl::snapshot(&*active_control).settlement.is_some());
-        assert!(OperationControl::snapshot(&*queued_control).settlement.is_some());
+        assert!(OperationControl::snapshot(&**queued_control).settlement.is_some());
     }
 
     #[test]
