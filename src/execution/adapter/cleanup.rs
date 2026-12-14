@@ -600,29 +600,50 @@ mod tests {
             gate: Arc::clone(&gate),
         });
         recovery.try_send(active).unwrap();
-        entered_rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("worker should hold the first item as active");
+        let mut queued_control = None;
+        let mut queued_accepted = false;
+        let assertions_before_release = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            entered_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("worker should hold the first item as active");
 
-        let (queued, queued_control) = make_item();
-        recovery
-            .try_send(queued)
-            .expect("channel capacity should accept one item beside the active owner");
-        let (overflow, _) = make_item();
-        assert!(matches!(
-            recovery.try_send(overflow),
-            Err(std::sync::mpsc::TrySendError::Full(_))
-        ));
-        assert_eq!(recovery.outstanding().load(), 2);
+            let (queued, control) = make_item();
+            queued_control = Some(control);
+            recovery
+                .try_send(queued)
+                .expect("channel capacity should accept one item beside the active owner");
+            queued_accepted = true;
+
+            let (overflow, _) = make_item();
+            assert!(matches!(
+                recovery.try_send(overflow),
+                Err(std::sync::mpsc::TrySendError::Full(_))
+            ));
+            assert_eq!(recovery.outstanding().load(), 2);
+        }));
 
         gate_guard.release();
+        let queued_control = queued_control.as_ref();
         let deadline = Instant::now() + Duration::from_secs(5);
         while (OperationControl::snapshot(&*active_control).settlement.is_none()
-            || OperationControl::snapshot(&*queued_control).settlement.is_none())
+            || (queued_accepted
+                && queued_control.is_some_and(|control| OperationControl::snapshot(&**control).settlement.is_none())))
             && Instant::now() < deadline
         {
             std::thread::yield_now();
         }
+
+        let active_settled = OperationControl::snapshot(&*active_control).settlement.is_some();
+        let queued_settled = queued_control
+            .is_some_and(|control| OperationControl::snapshot(&**control).settlement.is_some());
+        if !active_settled || (queued_accepted && !queued_settled) {
+            panic!("active and queued recovery items must settle after gate release");
+        }
+        if let Err(payload) = assertions_before_release {
+            std::panic::resume_unwind(payload);
+        }
+
+        let queued_control = queued_control.expect("queued recovery item should be accepted");
         assert!(OperationControl::snapshot(&*active_control).settlement.is_some());
         assert!(OperationControl::snapshot(&*queued_control).settlement.is_some());
     }
