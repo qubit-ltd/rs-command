@@ -9,13 +9,15 @@
 use super::retry_timer_failure::RetryTimerFailure;
 use super::retry_timer_message::RetryTimerMessage;
 use super::retry_timer_permit::RetryTimerPermit;
+use qubit_atomic::atomic::primitive::AtomicUsize;
+use std::sync::Arc;
 
 /// Schedules retry messages under one quota shared by the channel and worker.
 pub(super) struct RetryTimer {
     /// Sender for retry messages queued to the worker.
     tx: std::sync::mpsc::SyncSender<RetryTimerMessage>,
     /// Shared count of queued and worker-pending messages.
-    in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    in_flight: Arc<AtomicUsize>,
     /// Maximum number of messages allowed in flight.
     capacity: usize,
 }
@@ -29,7 +31,7 @@ impl RetryTimer {
     pub(super) fn new(tx: std::sync::mpsc::SyncSender<RetryTimerMessage>, capacity: usize) -> Self {
         Self {
             tx,
-            in_flight: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            in_flight: Arc::new(AtomicUsize::new(0)),
             capacity,
         }
     }
@@ -37,13 +39,13 @@ impl RetryTimer {
     /// Returns the number of queued or pending messages holding a timer slot.
     #[cfg(test)]
     pub(super) fn in_flight(&self) -> usize {
-        self.in_flight.load(std::sync::atomic::Ordering::Acquire)
+        self.in_flight.load()
     }
 
     /// Clones the in-flight counter for shutdown assertions.
     #[cfg(test)]
-    pub(super) fn in_flight_counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
-        std::sync::Arc::clone(&self.in_flight)
+    pub(super) fn in_flight_counter(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.in_flight)
     }
 
     /// Reserves a timer slot and queues the supplied message.
@@ -51,22 +53,10 @@ impl RetryTimer {
     /// # Parameters
     /// * `item`: Timer message to schedule.
     pub(super) fn schedule(&self, mut item: RetryTimerMessage) -> Result<(), RetryTimerFailure> {
-        let mut current = self.in_flight.load(std::sync::atomic::Ordering::Acquire);
-        loop {
-            if current >= self.capacity {
-                return Err(RetryTimerFailure::Full);
-            }
-            match self.in_flight.compare_exchange_weak(
-                current,
-                current + 1,
-                std::sync::atomic::Ordering::AcqRel,
-                std::sync::atomic::Ordering::Acquire,
-            ) {
-                Ok(_) => break,
-                Err(actual) => current = actual,
-            }
-        }
-        item.permit = Some(RetryTimerPermit(std::sync::Arc::clone(&self.in_flight)));
+        self.in_flight
+            .try_fetch_inc_up_to(self.capacity)
+            .map_err(|_| RetryTimerFailure::Full)?;
+        item.permit = Some(RetryTimerPermit(Arc::clone(&self.in_flight)));
         item.accepted = true;
         match self.tx.try_send(item) {
             Ok(()) => Ok(()),

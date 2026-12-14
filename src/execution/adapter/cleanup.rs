@@ -7,8 +7,7 @@
 // =============================================================================
 //! Single bounded worker retains unresolved cleanup owners through handoff.
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+use qubit_atomic::atomic::primitive::AtomicUsize;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::sync_channel;
 
@@ -96,7 +95,7 @@ fn recovery_loop(rx: Receiver<RecoveryItem>, outstanding: Arc<AtomicUsize>) {
                 match observer.wait_settlement_for(std::time::Duration::ZERO) {
                     Ok(qubit_operation::SettlementWait::Ready(_)) => {
                         pending.swap_remove(index);
-                        outstanding.fetch_sub(1, Ordering::AcqRel);
+                        outstanding.fetch_sub(1);
                         continue;
                     }
                     Ok(qubit_operation::SettlementWait::Pending(_)) => {}
@@ -177,7 +176,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Condvar;
     use std::sync::Mutex;
-    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
     use std::time::Duration;
     use std::time::Instant;
@@ -514,7 +512,7 @@ mod tests {
             recovery.try_send(overflow),
             Err(std::sync::mpsc::TrySendError::Full(_))
         ));
-        assert_eq!(recovery.outstanding().load(Ordering::Acquire), 2);
+        assert_eq!(recovery.outstanding().load(), 2);
 
         let (released, changed) = &*gate;
         *released.lock().unwrap() = true;

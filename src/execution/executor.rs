@@ -1990,9 +1990,8 @@ fn spawn_domain_workers_with(
 mod retry_wait_tests {
     use std::future::Future;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicU64;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicU64;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::task::Context;
     use std::task::Poll;
     use std::task::Waker;
@@ -2001,11 +2000,11 @@ mod retry_wait_tests {
 
     impl std::task::Wake for CountWake {
         fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
 
         fn wake_by_ref(self: &Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
     }
 
@@ -2038,7 +2037,7 @@ mod retry_wait_tests {
     }
     impl ClockSource for ManualClock {
         fn now(&self) -> MonotonicTime {
-            MonotonicTime::new(self.domain, self.ticks.load(Ordering::SeqCst))
+            MonotonicTime::new(self.domain, self.ticks.load_seq_cst())
         }
         ///
         /// # Parameters
@@ -2080,7 +2079,7 @@ mod retry_wait_tests {
         let waker = Waker::noop().clone();
         let mut cx = Context::from_waker(&waker);
         assert!(retry.as_mut().poll(&mut cx).is_pending());
-        clock.ticks.store(5, Ordering::SeqCst);
+        clock.ticks.store_seq_cst(5);
         assert!(matches!(
             retry.as_mut().poll(&mut cx),
             Poll::Ready(Ok(
@@ -2276,8 +2275,8 @@ mod retry_wait_tests {
         assert!(wait.as_mut().poll(&mut second_cx).is_pending());
         assert_eq!(scheduler.snapshot().waiters, 1);
         drop(reservation);
-        assert_eq!(first.0.load(Ordering::SeqCst), 0);
-        assert_eq!(second.0.load(Ordering::SeqCst), 1);
+        assert_eq!(first.0.load_seq_cst(), 0);
+        assert_eq!(second.0.load_seq_cst(), 1);
         assert!(matches!(
             wait.as_mut().poll(&mut second_cx),
             Poll::Ready(Ok(crate::execution::command_executor::wait::WaitResult::Retry))
@@ -2406,7 +2405,7 @@ mod retry_wait_tests {
         assert!(wait.as_mut().poll(&mut cx).is_pending());
         assert_eq!(scheduler.snapshot().waiters, 1);
         assert!(context.request_stop(StopReason::UserCancelled));
-        clock.ticks.store(5, Ordering::SeqCst);
+        clock.ticks.store_seq_cst(5);
         drop(reservation);
 
         assert!(matches!(
@@ -2461,7 +2460,7 @@ mod retry_wait_tests {
         let mut wait = Box::pin(wait_capacity_async(scheduler.clone(), 0, Some(context)));
         assert!(wait.as_mut().poll(&mut cx).is_pending());
         assert_eq!(scheduler.snapshot().waiters, 1);
-        clock.ticks.store(5, Ordering::SeqCst);
+        clock.ticks.store_seq_cst(5);
         assert!(matches!(
             wait.as_mut().poll(&mut cx),
             Poll::Ready(Ok(
@@ -2481,9 +2480,8 @@ mod retry_wait_tests {
 mod worker_start_tests {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicU64;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicU64;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::task::Waker;
     use std::thread;
     use std::time::Duration;
@@ -2528,7 +2526,7 @@ mod worker_start_tests {
 
     impl ClockSource for ManualClock {
         fn now(&self) -> MonotonicTime {
-            MonotonicTime::new(self.domain, self.ticks.load(Ordering::SeqCst))
+            MonotonicTime::new(self.domain, self.ticks.load_seq_cst())
         }
 
         fn register_deadline(&self, _: MonotonicTime, _: Waker) -> Box<dyn TimerRegistration> {
@@ -2567,12 +2565,12 @@ mod worker_start_tests {
             let worker_exited = Arc::clone(&worker_exited);
             thread::Builder::new().spawn(move || {
                 worker();
-                worker_exited.fetch_add(1, Ordering::SeqCst);
+                worker_exited.seq_cst().fetch_add(1);
             })
         });
 
         assert!(result.is_err());
-        assert_eq!(exited.load(Ordering::SeqCst), 1);
+        assert_eq!(exited.load_seq_cst(), 1);
         assert_eq!(scheduler.snapshot().active, 0);
         assert_eq!(scheduler.snapshot().queued, 0);
     }
@@ -2607,7 +2605,7 @@ mod worker_start_tests {
             .enqueue(
                 ScheduledJob {
                     run: Box::new(move |_| {
-                        failed_runs_job.fetch_add(1, Ordering::SeqCst);
+                        failed_runs_job.seq_cst().fetch_add(1);
                     }),
                     stop: Arc::new(PanickingStop),
                 },
@@ -2625,7 +2623,7 @@ mod worker_start_tests {
                 subsequent,
             )
             .unwrap();
-        clock.ticks.store(10, Ordering::SeqCst);
+        clock.ticks.store_seq_cst(10);
 
         let (panic_tx, panic_rx) = std::sync::mpsc::channel();
         let previous_hook: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> =
@@ -2647,7 +2645,7 @@ mod worker_start_tests {
         std::panic::set_hook(Box::new(move |info| previous_hook(info)));
 
         assert!(panic_observed, "the worker timeout panic must remain visible");
-        assert_eq!(failed_runs.load(Ordering::SeqCst), 0);
+        assert_eq!(failed_runs.load_seq_cst(), 0);
         assert!(subsequent_completed, "the same worker must dispatch later work");
         assert!(worker_joined, "the worker must finish after scheduler shutdown");
         assert_eq!(scheduler.snapshot().active, 0);
