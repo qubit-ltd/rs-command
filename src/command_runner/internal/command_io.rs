@@ -346,7 +346,12 @@ impl CommandIo {
             Some(stdout_reader),
             Some(stderr_reader),
             stdin_writer,
-            |stdout_result, stderr_result, stdin_result, stdout_cancellation, stderr_cancellation, stdin_cancellation| {
+            |stdout_result,
+             stderr_result,
+             stdin_result,
+             stdout_cancellation,
+             stderr_cancellation,
+             stdin_cancellation| {
                 let mut failures = Vec::new();
                 let stdout = match stdout_result {
                     Some(OutputReaderFinish::Joined(result)) => {
@@ -571,7 +576,10 @@ where
         stderr_cancellation,
         matches!(stderr_result.as_ref(), Some(OutputReaderFinish::Joined(_))),
     );
-    let stdin_cancellation = retain_cancellation_failure(stdin_cancellation, matches!(stdin_result.as_ref(), Some(StdinWriterFinish::Joined(_))));
+    let stdin_cancellation = retain_cancellation_failure(
+        stdin_cancellation,
+        matches!(stdin_result.as_ref(), Some(StdinWriterFinish::Joined(_))),
+    );
 
     finish(
         stdout_result,
@@ -612,7 +620,10 @@ fn finish_output_reader(
     wait: &mut impl FnMut(&dyn Fn() -> bool, Instant) -> bool,
 ) -> Option<OutputReaderFinish> {
     if cancellation_failed && !wait(&|| reader.is_finished(), confirmation_deadline) {
-        return Some(OutputReaderFinish::Detached { output: reader.detached_output(), reader });
+        return Some(OutputReaderFinish::Detached {
+            output: reader.detached_output(),
+            reader,
+        });
     }
     Some(OutputReaderFinish::Joined(join_output_reader(reader)))
 }

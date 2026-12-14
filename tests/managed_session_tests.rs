@@ -44,11 +44,11 @@ use qubit_operation::OperationManager;
 use qubit_operation::OperationOptions;
 use qubit_operation::OperationOutcome;
 #[cfg(unix)]
+use qubit_operation::SettlementStatus;
+#[cfg(unix)]
 use qubit_operation::StopReason;
 #[cfg(unix)]
 use qubit_operation::StopRequestStatus;
-#[cfg(unix)]
-use qubit_operation::SettlementStatus;
 
 struct ThreadWake(thread::Thread);
 impl Wake for ThreadWake {
@@ -621,10 +621,7 @@ fn wait_for_file(path: &std::path::Path, timeout: Duration, message: &str) {
 }
 
 #[cfg(unix)]
-async fn read_prefix(
-    reader: &mut (impl AsyncInput<Item = u8> + Unpin),
-    length: usize,
-) -> std::io::Result<Vec<u8>> {
+async fn read_prefix(reader: &mut (impl AsyncInput<Item = u8> + Unpin), length: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(length);
     let mut buffer = [0_u8; 128];
     while bytes.len() < length {
@@ -648,22 +645,33 @@ fn test_stopping_full_stdout_session_wakes_helper_and_preserves_queued_bytes() {
     let script = "(sleep 1; if [ ! -e \"$1\" ]; then touch \"$2\"; fi) & dd if=/dev/zero bs=1048576 count=1 2>/dev/null; touch \"$1\"; wait";
     let manager = OperationManager::new(ManagerOptions::default()).expect("manager should start");
     let executor = CommandExecutor::new(manager, CommandExecutionConfig::default()).expect("executor should start");
-    let mut session = block_on(CommandRunner::without_timeout().start_session(
-        &executor,
-        Command::new("sh")
-            .arg("-c")
-            .arg(script)
-            .arg("stdout-backpressure")
-            .arg(completed.to_str().unwrap())
-            .arg(blocked.to_str().unwrap()),
-        Default::default(),
-    ))
+    let mut session = block_on(
+        CommandRunner::without_timeout().start_session(
+            &executor,
+            Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .arg("stdout-backpressure")
+                .arg(completed.to_str().unwrap())
+                .arg(blocked.to_str().unwrap()),
+            Default::default(),
+        ),
+    )
     .expect("managed session should start");
-    let mut stdout = session.take_stdout().expect("stdout endpoint should remain owned by the test");
+    let mut stdout = session
+        .take_stdout()
+        .expect("stdout endpoint should remain owned by the test");
     let mut operation = session.take_operation().expect("operation handle should be available");
 
-    wait_for_file(&blocked, Duration::from_secs(5), "stdout producer should block behind the full session queue");
-    assert!(!completed.exists(), "the child must still be blocked on stdout before stop");
+    wait_for_file(
+        &blocked,
+        Duration::from_secs(5),
+        "stdout producer should block behind the full session queue",
+    );
+    assert!(
+        !completed.exists(),
+        "the child must still be blocked on stdout before stop"
+    );
     assert_eq!(
         operation.request_stop(StopReason::UserCancelled),
         StopRequestStatus::Accepted,
@@ -672,10 +680,16 @@ fn test_stopping_full_stdout_session_wakes_helper_and_preserves_queued_bytes() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let outcome = loop {
-        if let Some(outcome) = operation.try_take_outcome().expect("operation outcome should be observable") {
+        if let Some(outcome) = operation
+            .try_take_outcome()
+            .expect("operation outcome should be observable")
+        {
             break outcome;
         }
-        assert!(Instant::now() < deadline, "stopping a full stdout queue should finish the operation");
+        assert!(
+            Instant::now() < deadline,
+            "stopping a full stdout queue should finish the operation"
+        );
         thread::sleep(Duration::from_millis(5));
     };
     assert!(matches!(outcome, OperationOutcome::Stopped(report) if report.reason == StopReason::UserCancelled));
@@ -685,15 +699,28 @@ fn test_stopping_full_stdout_session_wakes_helper_and_preserves_queued_bytes() {
         if let Some(settlement) = operation.snapshot().settlement {
             break settlement;
         }
-        assert!(Instant::now() < deadline, "helper completion should become visible in settlement");
+        assert!(
+            Instant::now() < deadline,
+            "helper completion should become visible in settlement"
+        );
         thread::sleep(Duration::from_millis(5));
     };
-    assert!(settlement.all_released(), "the stopped session should release its operation slot");
+    assert!(
+        settlement.all_released(),
+        "the stopped session should release its operation slot"
+    );
     assert_eq!(settlement.status, SettlementStatus::Released);
 
     let queued = block_on(read_all(&mut stdout)).expect("preserved stdout bytes should remain readable");
-    assert_eq!(queued.len(), SESSION_CHANNEL_CAPACITY, "stop must preserve the full queued prefix");
-    assert!(queued.iter().all(|byte| *byte == 0), "queued bytes should match the child's output");
+    assert_eq!(
+        queued.len(),
+        SESSION_CHANNEL_CAPACITY,
+        "stop must preserve the full queued prefix"
+    );
+    assert!(
+        queued.iter().all(|byte| *byte == 0),
+        "queued bytes should match the child's output"
+    );
 }
 
 #[cfg(unix)]
@@ -701,11 +728,15 @@ fn test_stopping_full_stdout_session_wakes_helper_and_preserves_queued_bytes() {
 fn test_stopping_empty_stdin_session_reaches_settlement() {
     let manager = OperationManager::new(ManagerOptions::default()).expect("manager should start");
     let executor = CommandExecutor::new(manager, CommandExecutionConfig::default()).expect("executor should start");
-    let mut session = block_on(CommandRunner::without_timeout().start_session(
-        &executor,
-        Command::new("sh").arg("-c").arg("printf ready >&2; exec cat >/dev/null"),
-        Default::default(),
-    ))
+    let mut session = block_on(
+        CommandRunner::without_timeout().start_session(
+            &executor,
+            Command::new("sh")
+                .arg("-c")
+                .arg("printf ready >&2; exec cat >/dev/null"),
+            Default::default(),
+        ),
+    )
     .expect("managed session should start");
     let _stdin = session.take_stdin().expect("empty stdin endpoint should remain open");
     let mut stderr = session.take_stderr().expect("stderr endpoint should remain available");
@@ -721,10 +752,16 @@ fn test_stopping_empty_stdin_session_reaches_settlement() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let outcome = loop {
-        if let Some(outcome) = operation.try_take_outcome().expect("operation outcome should be observable") {
+        if let Some(outcome) = operation
+            .try_take_outcome()
+            .expect("operation outcome should be observable")
+        {
             break outcome;
         }
-        assert!(Instant::now() < deadline, "stopping an empty stdin queue should finish the operation");
+        assert!(
+            Instant::now() < deadline,
+            "stopping an empty stdin queue should finish the operation"
+        );
         thread::sleep(Duration::from_millis(5));
     };
     assert!(matches!(outcome, OperationOutcome::Stopped(report) if report.reason == StopReason::UserCancelled));
@@ -734,9 +771,15 @@ fn test_stopping_empty_stdin_session_reaches_settlement() {
         if let Some(settlement) = operation.snapshot().settlement {
             break settlement;
         }
-        assert!(Instant::now() < deadline, "stdin helper completion should become visible in settlement");
+        assert!(
+            Instant::now() < deadline,
+            "stdin helper completion should become visible in settlement"
+        );
         thread::sleep(Duration::from_millis(5));
     };
-    assert!(settlement.all_released(), "stdin helper should release its operation slot after stop");
+    assert!(
+        settlement.all_released(),
+        "stdin helper should release its operation slot after stop"
+    );
     assert_eq!(settlement.status, SettlementStatus::Released);
 }

@@ -35,9 +35,7 @@ impl OutputReaderFinish {
     /// collection completed successfully: its `complete` flag is false and
     /// its bytes may be incomplete. Cancellation errors are retained
     /// separately by the cleanup path.
-    pub(super) fn into_parts(
-        self,
-    ) -> (Result<CapturedOutput, OutputCaptureError>, Option<OutputReader>) {
+    pub(super) fn into_parts(self) -> (Result<CapturedOutput, OutputCaptureError>, Option<OutputReader>) {
         match self {
             Self::Joined(result) => (result, None),
             Self::Detached { output, reader } => (Ok(output), Some(reader)),

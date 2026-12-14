@@ -238,7 +238,11 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(1);
         drop(receiver);
         let recovery = RecoverySender::new(sender, 1);
-        assert_eq!(recovery.outstanding().load(), 0, "new recovery sender starts with no reservations");
+        assert_eq!(
+            recovery.outstanding().load(),
+            0,
+            "new recovery sender starts with no reservations"
+        );
         let error = recovery.try_send(item).unwrap_err();
 
         let item = match error {
@@ -246,7 +250,10 @@ mod tests {
             mpsc::TrySendError::Full(_) => panic!("expected disconnected recovery worker"),
         };
         assert_eq!(item.id, id, "failed send should return the original item");
-        assert_eq!(item.owner.effect_evidence(id).effects[0].description.as_str(), "disconnected-owner-token");
+        assert_eq!(
+            item.owner.effect_evidence(id).effects[0].description.as_str(),
+            "disconnected-owner-token"
+        );
         assert_eq!(
             recovery.outstanding().load(),
             0,
@@ -260,7 +267,10 @@ mod tests {
         let mut operation = manager
             .try_submit(OperationOptions::default(), |_| Ok::<_, ()>(()))
             .unwrap();
-        assert!(matches!(operation.wait_outcome().unwrap(), OperationOutcome::Succeeded(())));
+        assert!(matches!(
+            operation.wait_outcome().unwrap(),
+            OperationOutcome::Succeeded(())
+        ));
         let id = operation.id();
         operation.wait_settlement().unwrap();
 
@@ -285,7 +295,11 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(1);
         let recovery = RecoverySender::new(sender, 2);
         recovery.try_send(make_item()).unwrap();
-        assert_eq!(recovery.outstanding().load(), 1, "first send reserves one outstanding item");
+        assert_eq!(
+            recovery.outstanding().load(),
+            1,
+            "first send reserves one outstanding item"
+        );
         let failed_item = make_item();
         let error = recovery.try_send(failed_item).unwrap_err();
         let item = match error {
@@ -293,10 +307,21 @@ mod tests {
             mpsc::TrySendError::Disconnected(_) => panic!("expected full recovery channel"),
         };
         assert_eq!(item.id, id, "failed send should return the original owner");
-        assert_eq!(item.owner.effect_evidence(id).effects[0].description.as_str(), "full-channel-owner-token");
-        assert_eq!(recovery.outstanding().load(), 1, "failed send reservation should roll back");
+        assert_eq!(
+            item.owner.effect_evidence(id).effects[0].description.as_str(),
+            "full-channel-owner-token"
+        );
+        assert_eq!(
+            recovery.outstanding().load(),
+            1,
+            "failed send reservation should roll back"
+        );
         assert_eq!(receiver.try_recv().unwrap().id, id);
-        assert_eq!(recovery.outstanding().load(), 1, "queued owner's reservation remains held");
+        assert_eq!(
+            recovery.outstanding().load(),
+            1,
+            "queued owner's reservation remains held"
+        );
     }
 
     struct BlockingDrop {
@@ -635,8 +660,8 @@ mod tests {
         }
 
         let active_settled = OperationControl::snapshot(&*active_control).settlement.is_some();
-        let queued_settled = queued_control
-            .is_some_and(|control| OperationControl::snapshot(&**control).settlement.is_some());
+        let queued_settled =
+            queued_control.is_some_and(|control| OperationControl::snapshot(&**control).settlement.is_some());
         if !active_settled || (queued_accepted && !queued_settled) {
             panic!("active and queued recovery items must settle after gate release");
         }

@@ -430,11 +430,11 @@ mod tests {
     use super::write_stdin_session;
     #[cfg(unix)]
     use super::write_stdin_until_cancelled;
+    use crate::CommandErrorKind;
     #[cfg(all(unix, feature = "async"))]
     use crate::session::channel::SessionChannels;
     #[cfg(all(unix, feature = "async"))]
     use crate::session::contracts::SessionBridge;
-    use crate::CommandErrorKind;
 
     #[cfg(unix)]
     struct ScriptedStdin {

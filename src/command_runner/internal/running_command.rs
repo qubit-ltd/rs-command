@@ -272,7 +272,10 @@ impl RunningCommand {
             };
         }
         if let Some(stream) = self.io.poll_read_failure() {
-            return RunEvent::OutputReadFailed { status: Some(status), stream };
+            return RunEvent::OutputReadFailed {
+                status: Some(status),
+                stream,
+            };
         }
         RunEvent::Exited(status)
     }
@@ -619,18 +622,11 @@ impl RunningCommand {
             reaper_observer,
             ..
         } = self;
-        let (output, cleanup_failures, pending_helpers) = io.cancel_and_collect_with_preferred_stream(
-            &command_text,
-            status,
-            selected_read_stream,
-            move || timer.clock().now().duration_since(started_at),
-        );
-        handoff_detached_helpers(
-            command_text.clone(),
-            pending_helpers,
-            capacity_lease,
-            reaper_observer,
-        );
+        let (output, cleanup_failures, pending_helpers) =
+            io.cancel_and_collect_with_preferred_stream(&command_text, status, selected_read_stream, move || {
+                timer.clock().now().duration_since(started_at)
+            });
+        handoff_detached_helpers(command_text.clone(), pending_helpers, capacity_lease, reaper_observer);
         (
             output.map(|output| FinishedCommand { command_text, output }),
             cleanup_failures,
@@ -672,7 +668,8 @@ impl RunningCommand {
     }
 }
 
-/// Transfers helpers that outlived bounded cancellation confirmation to the reaper.
+/// Transfers helpers that outlived bounded cancellation confirmation to the
+/// reaper.
 ///
 /// A known-exited child is deliberately absent from this owner: cleanup must
 /// join the helpers and release the lease without waiting on the child again.
@@ -2449,29 +2446,46 @@ mod tests {
         );
 
         let error = expect_error(
-            command.resolve_event(RunEvent::Cancelled { status: Some(status(0)) }, None),
+            command.resolve_event(
+                RunEvent::Cancelled {
+                    status: Some(status(0)),
+                },
+                None,
+            ),
             "cancellation should retain its primary result while detached cleanup continues",
         );
         assert_eq!(error.kind(), CommandErrorKind::Cancelled);
         assert!(observer.is_pending());
         assert_eq!(releases.load_seq_cst(), 0, "lease must remain held before helper join");
         assert_eq!(completed.try_recv(), Err(TryRecvError::Empty));
-        assert!(error
-            .cleanup_failures()
-            .iter()
-            .any(|failure| matches!(failure, CommandCleanupFailure::StdoutCancellation { .. })));
-        assert!(error
-            .cleanup_failures()
-            .iter()
-            .any(|failure| matches!(failure, CommandCleanupFailure::StdinCancellation { .. })));
+        assert!(
+            error
+                .cleanup_failures()
+                .iter()
+                .any(|failure| matches!(failure, CommandCleanupFailure::StdoutCancellation { .. }))
+        );
+        assert!(
+            error
+                .cleanup_failures()
+                .iter()
+                .any(|failure| matches!(failure, CommandCleanupFailure::StdinCancellation { .. }))
+        );
 
         reader_release.release.store(true);
         completed
             .recv_timeout(Duration::from_secs(3))
             .expect("reaper should join the released helper and complete settlement");
-        assert_eq!(releases.load_seq_cst(), 1, "lease should be released exactly once after join");
+        assert_eq!(
+            releases.load_seq_cst(),
+            1,
+            "lease should be released exactly once after join"
+        );
         assert!(observer.is_complete());
-        assert_eq!(completed.try_recv(), Err(TryRecvError::Disconnected), "ownership should complete once");
+        assert_eq!(
+            completed.try_recv(),
+            Err(TryRecvError::Disconnected),
+            "ownership should complete once"
+        );
         assert!(
             !calls.lock().unwrap().iter().any(|call| call == "child.wait"),
             "known-exited cleanup must not wait on the child again"
