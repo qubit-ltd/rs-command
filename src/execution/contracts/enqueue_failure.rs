@@ -36,8 +36,7 @@ impl fmt::Debug for EnqueueFailure {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicBool;
 
     use super::EnqueueFailure;
     use crate::execution::contracts::CapacityFailure;
@@ -58,7 +57,7 @@ mod tests {
         let callback_executed = executed.clone();
         let job = ScheduledJob {
             run: Box::new(move |_permit| {
-                callback_executed.store(true, Ordering::SeqCst);
+                callback_executed.store_seq_cst(true);
             }),
             stop: Arc::new(NoopStop),
         };
@@ -78,6 +77,6 @@ mod tests {
         assert_eq!(reason, CapacityFailure::QueueFull);
         job.stop.request_stop(qubit_operation::StopReason::UserCancelled);
         (job.run)(permit);
-        assert!(executed.load(Ordering::SeqCst));
+        assert!(executed.load_seq_cst());
     }
 }

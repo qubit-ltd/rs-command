@@ -245,9 +245,8 @@ impl OperationControl for CommandControl {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
-    use std::task::Context;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
+        use std::task::Context;
     use std::task::Poll;
     use std::task::Wake;
     use std::task::Waker;
@@ -275,10 +274,10 @@ mod tests {
     struct CountWake(AtomicUsize);
     impl Wake for CountWake {
         fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
         fn wake_by_ref(self: &Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
     }
 
@@ -325,7 +324,7 @@ mod tests {
             .unwrap()
         );
         assert!(OperationControl::poll_outcome(&control, &mut normal_cx).is_ready());
-        assert!(count.0.load(Ordering::SeqCst) >= 1);
+        assert!(count.0.load_seq_cst() >= 1);
 
         assert!(matches!(
             OperationControl::poll_release(&control, &mut panic_cx),
@@ -350,7 +349,7 @@ mod tests {
         ));
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| control.settlement(report))).unwrap());
         assert!(OperationControl::poll_settlement(&control, &mut normal_settlement_cx).is_ready());
-        assert!(count.0.load(Ordering::SeqCst) >= 3);
+        assert!(count.0.load_seq_cst() >= 3);
     }
 
     fn settlement_report() -> Arc<qubit_operation::SettlementReport> {
@@ -486,18 +485,18 @@ mod tests {
             snapshot.outcome.unwrap().kind,
             qubit_operation::ChildOutcomeKind::Succeeded
         );
-        assert!(wake.0.load(Ordering::SeqCst) >= 1);
+        assert!(wake.0.load_seq_cst() >= 1);
 
         assert!(control.release());
         assert!(!control.release());
         assert!(OperationControl::poll_release(&control, &mut context).is_ready());
-        assert!(wake.0.load(Ordering::SeqCst) >= 2);
+        assert!(wake.0.load_seq_cst() >= 2);
 
         assert!(!control.settlement(Arc::new((*other_report).clone())));
         assert!(control.settlement(Arc::clone(&report)));
         assert!(!control.settlement(Arc::clone(&report)));
         assert!(OperationControl::poll_settlement(&control, &mut context).is_ready());
-        assert!(wake.0.load(Ordering::SeqCst) >= 3);
+        assert!(wake.0.load_seq_cst() >= 3);
 
         assert!(matches!(
             control.take(&mut context),
@@ -552,29 +551,29 @@ mod tests {
             OperationControl::poll_settlement(&control, &mut first_context),
             Poll::Pending
         ));
-        assert_eq!(first_wake.0.load(Ordering::SeqCst), 0);
-        assert_eq!(second_wake.0.load(Ordering::SeqCst), 0);
+        assert_eq!(first_wake.0.load_seq_cst(), 0);
+        assert_eq!(second_wake.0.load_seq_cst(), 0);
 
         assert!(control.publish_outcome(OperationOutcome::Stopped(StopReport {
             reason: StopReason::UserCancelled,
             accepted_at: None,
         })));
-        let first_after_outcome = first_wake.0.load(Ordering::SeqCst);
-        let second_after_outcome = second_wake.0.load(Ordering::SeqCst);
+        let first_after_outcome = first_wake.0.load_seq_cst();
+        let second_after_outcome = second_wake.0.load_seq_cst();
         assert!(first_after_outcome >= 1);
         assert!(second_after_outcome >= 1);
         assert!(OperationControl::poll_outcome(&control, &mut second_context).is_ready());
 
         assert!(control.release());
-        let first_after_release = first_wake.0.load(Ordering::SeqCst);
-        let second_after_release = second_wake.0.load(Ordering::SeqCst);
+        let first_after_release = first_wake.0.load_seq_cst();
+        let second_after_release = second_wake.0.load_seq_cst();
         assert!(first_after_release > first_after_outcome);
         assert!(second_after_release > second_after_outcome);
         assert!(OperationControl::poll_release(&control, &mut second_context).is_ready());
 
         assert!(control.settlement(report));
-        assert!(first_wake.0.load(Ordering::SeqCst) > first_after_release);
-        assert!(second_wake.0.load(Ordering::SeqCst) > second_after_release);
+        assert!(first_wake.0.load_seq_cst() > first_after_release);
+        assert!(second_wake.0.load_seq_cst() > second_after_release);
         assert!(OperationControl::poll_settlement(&control, &mut second_context).is_ready());
         assert!(matches!(
             control.take(&mut first_context),

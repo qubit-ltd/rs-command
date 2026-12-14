@@ -51,8 +51,7 @@ impl Drop for ReservationLease {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
 
     use super::ReservationLease;
 
@@ -61,11 +60,11 @@ mod tests {
         let releases = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&releases);
         let lease = ReservationLease::new(move || {
-            observed.fetch_add(1, Ordering::SeqCst);
+            observed.seq_cst().fetch_add(1);
         });
 
         assert_eq!(format!("{lease:?}"), "ReservationLease { active: true }");
         drop(lease);
-        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(releases.load_seq_cst(), 1);
     }
 }

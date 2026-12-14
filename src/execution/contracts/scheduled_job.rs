@@ -32,8 +32,7 @@ impl fmt::Debug for ScheduledJob {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicBool;
 
     use super::ScheduledJob;
     use crate::execution::contracts::Reservation;
@@ -52,16 +51,16 @@ mod tests {
         let callback_invoked = invoked.clone();
         let job = ScheduledJob {
             run: Box::new(move |_permit| {
-                callback_invoked.store(true, Ordering::SeqCst);
+                callback_invoked.store_seq_cst(true);
             }),
             stop: Arc::new(NoopStop),
         };
 
         assert_eq!(format!("{job:?}"), "ScheduledJob { .. }");
-        assert!(!invoked.load(Ordering::SeqCst));
+        assert!(!invoked.load_seq_cst());
 
         let permit = Reservation::new(1, 2, |_| {}, |_| ReservationLease::new(|| {}));
         (job.run)(permit);
-        assert!(invoked.load(Ordering::SeqCst));
+        assert!(invoked.load_seq_cst());
     }
 }

@@ -137,9 +137,8 @@ mod tests {
     use std::io::Read;
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::AtomicU64;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicBool;
+    use qubit_atomic::atomic::primitive::AtomicU64;
     #[cfg(unix)]
     use std::task::Waker;
     use std::thread;
@@ -167,7 +166,7 @@ mod tests {
     #[cfg(unix)]
     impl qubit_operation::ClockSource for ManualContextClock {
         fn now(&self) -> qubit_operation::MonotonicTime {
-            qubit_operation::MonotonicTime::new(self.domain, self.ticks.load(Ordering::SeqCst))
+            qubit_operation::MonotonicTime::new(self.domain, self.ticks.load_seq_cst())
         }
 
         fn register_deadline(
@@ -208,7 +207,7 @@ mod tests {
 
         fn record(&self, output: &Mutex<Vec<u8>>, bytes: &[u8]) {
             output.lock().unwrap().extend_from_slice(bytes);
-            self.observed_output.fetch_add(bytes.len() as u64, Ordering::SeqCst);
+            self.observed_output.seq_cst().fetch_add(bytes.len() as u64);
         }
     }
 
@@ -228,20 +227,20 @@ mod tests {
         }
 
         fn close_stdin(&self) {
-            self.closed.store(true, Ordering::SeqCst);
+            self.closed.store_seq_cst(true);
         }
 
         fn stdin_broken_pipe(&self) -> bool {
-            self.broken_pipe.load(Ordering::SeqCst)
+            self.broken_pipe.load_seq_cst()
         }
 
         fn record_stdin_broken_pipe(&self) {
-            self.broken_pipe.store(true, Ordering::SeqCst);
+            self.broken_pipe.store_seq_cst(true);
         }
 
         fn output_budget_exceeded(&self) -> bool {
             self.output_limit
-                .is_some_and(|limit| self.observed_output.load(Ordering::SeqCst) > limit)
+                .is_some_and(|limit| self.observed_output.load_seq_cst() > limit)
         }
 
         fn output_budget_limit(&self) -> Option<u64> {
@@ -249,7 +248,7 @@ mod tests {
         }
 
         fn output_bytes_observed(&self) -> u64 {
-            self.observed_output.load(Ordering::SeqCst)
+            self.observed_output.load_seq_cst()
         }
     }
 
@@ -519,7 +518,7 @@ mod tests {
         assert_eq!(output.stdout(), b"from-session");
         assert_eq!(bridge.stdout.lock().unwrap().as_slice(), b"from-session");
         assert_eq!(bridge.stderr.lock().unwrap().as_slice(), b"stderr");
-        assert!(bridge.closed.load(Ordering::SeqCst));
+        assert!(bridge.closed.load_seq_cst());
     }
 
     #[cfg(unix)]
@@ -591,7 +590,7 @@ mod tests {
             thread::yield_now();
         }
         assert!(ready.exists(), "child did not reach its active marker");
-        ticks.store(1, Ordering::SeqCst);
+        ticks.store_seq_cst(1);
         let error = runner.join().unwrap().unwrap_err();
         assert_eq!(error.kind(), CommandErrorKind::Cancelled);
         assert_eq!(context.stop_reason(), Some(StopReason::Timeout));

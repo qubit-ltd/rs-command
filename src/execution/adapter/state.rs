@@ -486,10 +486,9 @@ impl qubit_operation::OperationControl for AdapterState {
 #[cfg(test)]
 mod activation_failure_tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
-    use std::task::Context;
+    use qubit_atomic::atomic::primitive::AtomicBool;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
+        use std::task::Context;
     use std::task::Poll;
 
     use qubit_operation::ExecutionFailure;
@@ -566,7 +565,7 @@ mod activation_failure_tests {
                 17,
                 29,
                 move |_| {
-                    releases.fetch_add(1, Ordering::SeqCst);
+                    releases.seq_cst().fetch_add(1);
                 },
                 |_| crate::execution::contracts::ReservationLease::new(|| {}),
             ))
@@ -610,7 +609,7 @@ mod activation_failure_tests {
 
     impl Drop for DropObservedRecoveryOwner {
         fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
+            self.0.store_seq_cst(true);
         }
     }
 
@@ -632,12 +631,12 @@ mod activation_failure_tests {
         }
 
         fn retry_cleanup(&self) -> Result<(), crate::execution::contracts::RecoveryRetryError> {
-            self.0.store(true, Ordering::SeqCst);
+            self.0.store_seq_cst(true);
             Ok(())
         }
 
         fn is_complete(&self) -> bool {
-            self.0.load(Ordering::SeqCst)
+            self.0.load_seq_cst()
         }
     }
     use crate::execution::scheduler::BoundedScheduler;
@@ -672,7 +671,7 @@ mod activation_failure_tests {
             panic!("failed bind must not activate")
         }
         fn abandon(self: Arc<Self>) {
-            self.0.store(true, Ordering::SeqCst);
+            self.0.store_seq_cst(true);
         }
         fn poll_take_outcome(&self, _: &mut Context<'_>) -> Poll<OperationOutcome<CommandOutput, CommandError>> {
             Poll::Pending
@@ -722,7 +721,7 @@ mod activation_failure_tests {
         }
 
         fn enqueue(&self, job: ScheduledJob, permit: Reservation) -> Result<(), EnqueueFailure> {
-            if self.expired.load(Ordering::SeqCst) {
+            if self.expired.load_seq_cst() {
                 Err(EnqueueFailure {
                     reason: CapacityFailure::DeadlineExpired,
                     job,
@@ -846,7 +845,7 @@ mod activation_failure_tests {
                     41,
                     move |token| {
                         assert_eq!(token, 41);
-                        released.store(true, Ordering::SeqCst);
+                        released.store_seq_cst(true);
                     },
                     |_| crate::execution::contracts::ReservationLease::new(|| {}),
                 ))
@@ -912,7 +911,7 @@ mod activation_failure_tests {
         assert_eq!(settlement.operation_id, operation_id);
         assert_eq!(settlement.status, qubit_operation::SettlementStatus::Released);
         assert!(
-            released.load(Ordering::SeqCst),
+            released.load_seq_cst(),
             "the scheduler reservation must be released"
         );
         assert!(
@@ -1006,7 +1005,7 @@ mod activation_failure_tests {
         });
         let permit = controlled.try_reserve(0).unwrap();
         let prepared = make_state(controlled.clone(), permit);
-        controlled.expired.store(true, Ordering::SeqCst);
+        controlled.expired.store_seq_cst(true);
 
         let manager = OperationManager::new(Default::default()).unwrap();
         let mut handle = manager
@@ -1046,7 +1045,7 @@ mod activation_failure_tests {
             handle.wait_outcome().unwrap(),
             OperationOutcome::ExecutionFailed(_)
         ));
-        assert!(prepared.0.load(Ordering::SeqCst));
+        assert!(prepared.0.load_seq_cst());
     }
 
     #[test]
@@ -1259,7 +1258,7 @@ mod activation_failure_tests {
         assert!(matches!(handle.wait_outcome().unwrap(), OperationOutcome::Succeeded(_)));
         let report = handle.wait_settlement().unwrap();
         assert_eq!(report.status, qubit_operation::SettlementStatus::Released);
-        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(releases.load_seq_cst(), 1);
 
         state.clone().abandon();
 
@@ -1277,7 +1276,7 @@ mod activation_failure_tests {
             qubit_operation::SettlementStatus::Released
         );
         assert_eq!(
-            releases.load(Ordering::SeqCst),
+            releases.load_seq_cst(),
             1,
             "abandoning activated state must not release twice"
         );
@@ -1325,7 +1324,7 @@ mod activation_failure_tests {
         state.clone().abandon();
 
         assert_eq!(
-            releases.load(Ordering::SeqCst),
+            releases.load_seq_cst(),
             1,
             "abandon should release the retained reservation once"
         );
@@ -1551,10 +1550,10 @@ mod activation_failure_tests {
             failure.reason,
             crate::execution::contracts::RecoveryPublishError::StoreUnavailable
         );
-        assert!(!dropped.load(Ordering::SeqCst), "failure must preserve owner ownership");
+        assert!(!dropped.load_seq_cst(), "failure must preserve owner ownership");
         assert_eq!(failure.owner.summary(), "test recovery owner");
         drop(failure);
-        assert!(dropped.load(Ordering::SeqCst), "returned owner remains caller-owned");
+        assert!(dropped.load_seq_cst(), "returned owner remains caller-owned");
     }
 
     #[test]
@@ -1586,10 +1585,10 @@ mod activation_failure_tests {
             failure.reason,
             crate::execution::contracts::RecoveryPublishError::StoreUnavailable
         );
-        assert!(!dropped.load(Ordering::SeqCst));
+        assert!(!dropped.load_seq_cst());
         assert_eq!(failure.owner.summary(), "test recovery owner");
         drop(failure);
-        assert!(dropped.load(Ordering::SeqCst));
+        assert!(dropped.load_seq_cst());
     }
 
     #[test]
@@ -1621,13 +1620,13 @@ mod activation_failure_tests {
             crate::execution::contracts::RecoveryPublishError::CapacityExceeded
         );
         assert!(
-            !dropped.load(Ordering::SeqCst),
+            !dropped.load_seq_cst(),
             "failed publication must preserve owner ownership"
         );
         assert_eq!(failure.owner.summary(), "test recovery owner");
         drop(failure);
         assert!(
-            dropped.load(Ordering::SeqCst),
+            dropped.load_seq_cst(),
             "dropping the returned owner must release it"
         );
     }
@@ -1666,17 +1665,17 @@ mod activation_failure_tests {
             failure.reason,
             crate::execution::contracts::RecoveryPublishError::CapacityExceeded
         );
-        assert!(!rejected_owner_dropped.load(Ordering::SeqCst));
+        assert!(!rejected_owner_dropped.load_seq_cst());
         assert_eq!(failure.owner.summary(), "test recovery owner");
         drop(failure);
-        assert!(rejected_owner_dropped.load(Ordering::SeqCst));
+        assert!(rejected_owner_dropped.load_seq_cst());
 
         let item = receiver.try_recv().expect("the accepted owner should remain queued");
         assert_eq!(item.id, id);
         assert_eq!(item.owner.summary(), "completed test recovery owner");
         item.owner.retry_cleanup().unwrap();
         assert!(item.owner.is_complete());
-        assert!(cleanup_finished.load(Ordering::SeqCst));
+        assert!(cleanup_finished.load_seq_cst());
     }
 
     #[test]
@@ -1713,7 +1712,7 @@ mod activation_failure_tests {
             );
             std::thread::yield_now();
         };
-        assert!(cleanup_finished.load(Ordering::SeqCst));
+        assert!(cleanup_finished.load_seq_cst());
         assert_eq!(settlement.operation_id, id);
         assert_eq!(settlement.status, qubit_operation::SettlementStatus::RecoveryRequired);
         assert_eq!(settlement.recovery_count, 1);

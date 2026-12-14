@@ -47,8 +47,7 @@ impl ReaperOwner {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicBool;
 
     use super::ReaperOwner;
 
@@ -56,13 +55,13 @@ mod tests {
     fn test_debug_format_does_not_run_or_expose_cleanup() {
         let cleaned = Arc::new(AtomicBool::new(false));
         let cleanup_state = Arc::clone(&cleaned);
-        let owner = ReaperOwner::new(move || cleanup_state.store(true, Ordering::SeqCst));
+        let owner = ReaperOwner::new(move || cleanup_state.store_seq_cst(true));
 
         let debug = format!("{owner:?}");
 
         assert_eq!(debug, "ReaperOwner { .. }");
-        assert!(!cleaned.load(Ordering::SeqCst));
+        assert!(!cleaned.load_seq_cst());
         owner.run_inline();
-        assert!(cleaned.load(Ordering::SeqCst));
+        assert!(cleaned.load_seq_cst());
     }
 }

@@ -639,9 +639,8 @@ mod tests {
     use std::sync::Condvar;
     use std::sync::Mutex;
     #[cfg(unix)]
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicBool;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     #[cfg(unix)]
     use std::sync::mpsc;
     #[cfg(unix)]
@@ -767,12 +766,12 @@ mod tests {
         }
 
         fn retry_cleanup(&self) -> Result<(), RecoveryRetryError> {
-            self.completed.store(true, Ordering::SeqCst);
+            self.completed.store_seq_cst(true);
             Ok(())
         }
 
         fn is_complete(&self) -> bool {
-            self.completed.load(Ordering::SeqCst)
+            self.completed.load_seq_cst()
         }
     }
 
@@ -1063,7 +1062,7 @@ mod tests {
     #[cfg(unix)]
     impl ClockSource for DeadlineExpiresBeforeAuthorization {
         fn now(&self) -> MonotonicTime {
-            let call = self.1.fetch_add(1, Ordering::SeqCst);
+            let call = self.1.seq_cst().fetch_add(1);
             if let Some((cancel_at, cancellation)) = &self.2
                 && call == *cancel_at
             {
@@ -1088,7 +1087,7 @@ mod tests {
     #[cfg(unix)]
     impl ClockSource for DeadlineExpiresAtRunnerCheck {
         fn now(&self) -> MonotonicTime {
-            let call = self.1.fetch_add(1, Ordering::SeqCst);
+            let call = self.1.seq_cst().fetch_add(1);
             if let Some((cancel_at, cancellation)) = &self.2
                 && call == *cancel_at
             {
@@ -1151,7 +1150,7 @@ mod tests {
                 .recv_timeout(Duration::from_secs(5))
                 .expect("scheduler should transfer its worker handle to the test thread");
             worker.join().expect("scheduled backend worker should finish");
-            self.joined.fetch_add(1, Ordering::SeqCst);
+            self.joined.seq_cst().fetch_add(1);
             self.worker_joined = true;
         }
     }
@@ -1167,7 +1166,7 @@ mod tests {
                 && let Ok(worker) = self.workers.recv_timeout(Duration::from_secs(5))
             {
                 let _ = worker.join();
-                self.joined.fetch_add(1, Ordering::SeqCst);
+                self.joined.seq_cst().fetch_add(1);
                 self.worker_joined = true;
             }
         }
@@ -1197,17 +1196,17 @@ mod tests {
             Ok(Reservation::new(
                 1,
                 1,
-                move |_| reservation_released.store(true, Ordering::SeqCst),
+                move |_| reservation_released.store_seq_cst(true),
                 move |_| {
                     let capacity_released = Arc::clone(&capacity_released);
                     let cleanup_count = Arc::clone(&cleanup_count);
                     let cleanup_started = cleanup_started.clone();
                     let cleanup_gate = Arc::clone(&cleanup_gate);
                     ReservationLease::new(move || {
-                        cleanup_count.fetch_add(1, Ordering::SeqCst);
+                        cleanup_count.seq_cst().fetch_add(1);
                         cleanup_started.send(()).unwrap();
                         cleanup_gate.lock().unwrap().recv().unwrap();
-                        capacity_released.store(true, Ordering::SeqCst);
+                        capacity_released.store_seq_cst(true);
                     })
                 },
             ))
@@ -1243,7 +1242,7 @@ mod tests {
             &self,
             outcome: OperationOutcome<CommandOutput, CommandError>,
         ) -> Result<(), FactPublishError> {
-            if self.reject_outcome_once.swap(false, Ordering::SeqCst) {
+            if self.reject_outcome_once.seq_cst().swap(false) {
                 return Err(FactPublishError::DuplicateOutcome);
             }
             *self.outcome.lock().unwrap() = Some(outcome);
@@ -1251,21 +1250,21 @@ mod tests {
         }
 
         fn confirm_input_release(&self) -> Result<(), FactPublishError> {
-            if self.reject_release_once.swap(false, Ordering::SeqCst) {
+            if self.reject_release_once.seq_cst().swap(false) {
                 return Err(FactPublishError::DuplicateRelease);
             }
             if let Some(path) = self.release_probe_path.lock().unwrap().as_ref() {
                 let file = std::fs::File::open(path).expect("release probe file should open");
                 let unlocked =
                     unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&file), libc::LOCK_EX | libc::LOCK_NB) == 0 };
-                self.release_observed_unlocked.store(unlocked, Ordering::SeqCst);
+                self.release_observed_unlocked.store_seq_cst(unlocked);
             }
-            self.released.store(true, Ordering::SeqCst);
+            self.released.store_seq_cst(true);
             Ok(())
         }
 
         fn publish_settlement(&self, report: Arc<SettlementReport>) -> Result<(), FactPublishError> {
-            if self.reject_settlement_once.swap(false, Ordering::SeqCst) {
+            if self.reject_settlement_once.seq_cst().swap(false) {
                 return Err(FactPublishError::DuplicateSettlement);
             }
             *self.settlement.lock().unwrap() = Some(report);
@@ -1273,8 +1272,8 @@ mod tests {
         }
 
         fn retain_recovery_owner(&self, owner: Box<dyn RecoveryOwner>) -> Result<(), RecoveryPublishFailure> {
-            self.recovery_attempts.fetch_add(1, Ordering::SeqCst);
-            if self.reject_recovery_once.swap(false, Ordering::SeqCst) {
+            self.recovery_attempts.seq_cst().fetch_add(1);
+            if self.reject_recovery_once.seq_cst().swap(false) {
                 return Err(RecoveryPublishFailure {
                     reason: RecoveryPublishError::CapacityExceeded,
                     owner,
@@ -1321,7 +1320,7 @@ mod tests {
                     let reservation = Reservation::new(
                         1,
                         1,
-                        move |_| operation_reservation_released.store(true, Ordering::SeqCst),
+                        move |_| operation_reservation_released.store_seq_cst(true),
                         |_| crate::execution::contracts::ReservationLease::new(|| {}),
                     );
                     let request = Request {
@@ -1362,9 +1361,9 @@ mod tests {
                 !path.exists(),
                 "a stop that wins before authorization must prevent spawn"
             );
-            assert!(reservation_released.load(Ordering::SeqCst));
-            assert!(sink.released.load(Ordering::SeqCst));
-            assert!(sink.release_observed_unlocked.load(Ordering::SeqCst));
+            assert!(reservation_released.load_seq_cst());
+            assert!(sink.released.load_seq_cst());
+            assert!(sink.release_observed_unlocked.load_seq_cst());
             assert!(matches!(
                 sink.outcome.lock().unwrap().take(),
                 Some(OperationOutcome::Stopped(report)) if report.reason == StopReason::Timeout
@@ -1380,9 +1379,9 @@ mod tests {
         let manager = OperationManager::new(Default::default()).unwrap();
         let backend = Arc::new(ProcessBackend::new());
         let sink = Arc::new(RecordingSink::default());
-        sink.reject_outcome_once.store(true, Ordering::SeqCst);
-        sink.reject_release_once.store(true, Ordering::SeqCst);
-        sink.reject_settlement_once.store(true, Ordering::SeqCst);
+        sink.reject_outcome_once.store_seq_cst(true);
+        sink.reject_release_once.store_seq_cst(true);
+        sink.reject_settlement_once.store_seq_cst(true);
         let reservation_released = Arc::new(AtomicBool::new(false));
         let operation_backend = Arc::clone(&backend);
         let operation_sink = Arc::clone(&sink);
@@ -1399,7 +1398,7 @@ mod tests {
                 let reservation = Reservation::new(
                     1,
                     1,
-                    move |_| operation_reservation_released.store(true, Ordering::SeqCst),
+                    move |_| operation_reservation_released.store_seq_cst(true),
                     |_| crate::execution::contracts::ReservationLease::new(|| {}),
                 );
                 let request = Request {
@@ -1437,12 +1436,12 @@ mod tests {
         ));
         operation.wait_settlement().unwrap();
         assert!(!marker.exists(), "a pre-start stop must still prevent process spawn");
-        assert!(reservation_released.load(Ordering::SeqCst));
-        assert!(!sink.reject_outcome_once.load(Ordering::SeqCst));
-        assert!(!sink.reject_release_once.load(Ordering::SeqCst));
-        assert!(!sink.reject_settlement_once.load(Ordering::SeqCst));
+        assert!(reservation_released.load_seq_cst());
+        assert!(!sink.reject_outcome_once.load_seq_cst());
+        assert!(!sink.reject_release_once.load_seq_cst());
+        assert!(!sink.reject_settlement_once.load_seq_cst());
         assert!(sink.outcome.lock().unwrap().is_none());
-        assert!(!sink.released.load(Ordering::SeqCst));
+        assert!(!sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().is_none());
     }
 
@@ -1452,9 +1451,9 @@ mod tests {
         let manager = OperationManager::new(Default::default()).unwrap();
         let backend = Arc::new(ProcessBackend::new());
         let sink = Arc::new(RecordingSink::default());
-        sink.reject_outcome_once.store(true, Ordering::SeqCst);
-        sink.reject_release_once.store(true, Ordering::SeqCst);
-        sink.reject_settlement_once.store(true, Ordering::SeqCst);
+        sink.reject_outcome_once.store_seq_cst(true);
+        sink.reject_release_once.store_seq_cst(true);
+        sink.reject_settlement_once.store_seq_cst(true);
         let reservation_released = Arc::new(AtomicBool::new(false));
         let lease_released = Arc::new(AtomicBool::new(false));
         let operation_backend = Arc::clone(&backend);
@@ -1471,11 +1470,11 @@ mod tests {
                 let reservation = Reservation::new(
                     1,
                     1,
-                    move |_| operation_reservation_released.store(true, Ordering::SeqCst),
+                    move |_| operation_reservation_released.store_seq_cst(true),
                     move |_| {
                         let released = Arc::clone(&operation_lease_released);
                         crate::execution::contracts::ReservationLease::new(move || {
-                            released.store(true, Ordering::SeqCst);
+                            released.store_seq_cst(true);
                         })
                     },
                 );
@@ -1514,13 +1513,13 @@ mod tests {
         ));
         operation.wait_settlement().unwrap();
         assert!(marker.exists(), "the authorized process should run before publication");
-        assert!(reservation_released.load(Ordering::SeqCst));
-        assert!(lease_released.load(Ordering::SeqCst));
-        assert!(!sink.reject_outcome_once.load(Ordering::SeqCst));
-        assert!(!sink.reject_release_once.load(Ordering::SeqCst));
-        assert!(!sink.reject_settlement_once.load(Ordering::SeqCst));
+        assert!(reservation_released.load_seq_cst());
+        assert!(lease_released.load_seq_cst());
+        assert!(!sink.reject_outcome_once.load_seq_cst());
+        assert!(!sink.reject_release_once.load_seq_cst());
+        assert!(!sink.reject_settlement_once.load_seq_cst());
         assert!(sink.outcome.lock().unwrap().is_none());
-        assert!(!sink.released.load(Ordering::SeqCst));
+        assert!(!sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().is_none());
     }
 
@@ -1587,7 +1586,7 @@ mod tests {
             sink.outcome.lock().unwrap().take(),
             Some(OperationOutcome::Stopped(report)) if report.reason == StopReason::UserCancelled
         ));
-        assert!(sink.released.load(Ordering::SeqCst));
+        assert!(sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
     }
 
@@ -1683,7 +1682,7 @@ mod tests {
             .expect("external cancellation should preserve the runner diagnostic");
         assert_eq!(diagnostic.kind(), crate::CommandErrorKind::Cancelled);
         assert_eq!(diagnostic.captured_output().unwrap().stdout(), b"partial");
-        assert!(sink.released.load(Ordering::SeqCst));
+        assert!(sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
     }
 
@@ -1714,11 +1713,11 @@ mod tests {
                 let reservation = Reservation::new(
                     1,
                     1,
-                    move |_| operation_reservation_released.store(true, Ordering::SeqCst),
+                    move |_| operation_reservation_released.store_seq_cst(true),
                     move |_| {
                         let released = Arc::clone(&operation_lease_released);
                         crate::execution::contracts::ReservationLease::new(move || {
-                            released.store(true, Ordering::SeqCst);
+                            released.store_seq_cst(true);
                         })
                     },
                 );
@@ -1760,9 +1759,9 @@ mod tests {
         };
         assert_eq!(error.kind(), crate::CommandErrorKind::SpawnFailed);
         assert!(matches!(error.reason(), CommandErrorReason::SpawnFailed { .. }));
-        assert!(sink.released.load(Ordering::SeqCst));
-        assert!(reservation_released.load(Ordering::SeqCst));
-        assert!(lease_released.load(Ordering::SeqCst));
+        assert!(sink.released.load_seq_cst());
+        assert!(reservation_released.load_seq_cst());
+        assert!(lease_released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
         let input_probe = std::fs::File::open(input_path).expect("managed input path should remain available");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -1811,11 +1810,11 @@ mod tests {
                 let reservation = Reservation::new(
                     1,
                     1,
-                    move |_| operation_reservation_released.store(true, Ordering::SeqCst),
+                    move |_| operation_reservation_released.store_seq_cst(true),
                     move |_| {
                         let released = Arc::clone(&operation_lease_released);
                         crate::execution::contracts::ReservationLease::new(move || {
-                            released.store(true, Ordering::SeqCst);
+                            released.store_seq_cst(true);
                         })
                     },
                 );
@@ -1860,9 +1859,9 @@ mod tests {
             error.reason(),
             CommandErrorReason::SpawnFailed { source } if source.kind() == std::io::ErrorKind::NotFound
         ));
-        assert!(sink.released.load(Ordering::SeqCst));
-        assert!(reservation_released.load(Ordering::SeqCst));
-        assert!(lease_released.load(Ordering::SeqCst));
+        assert!(sink.released.load_seq_cst());
+        assert!(reservation_released.load_seq_cst());
+        assert!(lease_released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
     }
 
@@ -1947,8 +1946,8 @@ mod tests {
                 sink.outcome.lock().unwrap().take(),
                 Some(OperationOutcome::Stopped(report)) if report.reason == StopReason::Timeout
             ));
-            assert!(sink.released.load(Ordering::SeqCst));
-            assert!(sink.release_observed_unlocked.load(Ordering::SeqCst));
+            assert!(sink.released.load_seq_cst());
+            assert!(sink.release_observed_unlocked.load_seq_cst());
             assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
         });
     }
@@ -2003,9 +2002,9 @@ mod tests {
                     let reservation = Reservation::new(
                         1,
                         1,
-                        move |_| operation_reservation_released.store(true, Ordering::SeqCst),
+                        move |_| operation_reservation_released.store_seq_cst(true),
                         move |_| {
-                            operation_lease_created.store(true, Ordering::SeqCst);
+                            operation_lease_created.store_seq_cst(true);
                             crate::execution::contracts::ReservationLease::new(|| {})
                         },
                     );
@@ -2053,21 +2052,21 @@ mod tests {
                 "deadline expiry after authorization must still prevent spawn"
             );
             assert_eq!(
-                clock_calls.load(Ordering::SeqCst),
+                clock_calls.load_seq_cst(),
                 2,
                 "external cancellation after the first backend deadline check should stop before the second check"
             );
-            assert!(reservation_released.load(Ordering::SeqCst));
+            assert!(reservation_released.load_seq_cst());
             assert!(
-                !lease_created.load(Ordering::SeqCst),
+                !lease_created.load_seq_cst(),
                 "pre-start stop should not retain process capacity"
             );
             assert!(matches!(
                 sink.outcome.lock().unwrap().take(),
                 Some(OperationOutcome::Stopped(report)) if report.reason == StopReason::UserCancelled
             ));
-            assert!(sink.released.load(Ordering::SeqCst));
-            assert!(sink.release_observed_unlocked.load(Ordering::SeqCst));
+            assert!(sink.released.load_seq_cst());
+            assert!(sink.release_observed_unlocked.load_seq_cst());
             assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
         });
     }
@@ -2143,7 +2142,7 @@ mod tests {
         operation.wait_settlement().unwrap();
 
         assert_eq!(
-            clock_calls.load(Ordering::SeqCst),
+            clock_calls.load_seq_cst(),
             4,
             "the clock should expire only at the runner's final pre-spawn check"
         );
@@ -2160,7 +2159,7 @@ mod tests {
             .expect("runner-side deadline stop should retain its diagnostic");
         assert_eq!(diagnostic.kind(), crate::CommandErrorKind::CancelledBeforeStart);
         assert!(sink.stop_diagnostic.lock().unwrap().is_none());
-        assert!(sink.released.load(Ordering::SeqCst));
+        assert!(sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
     }
 
@@ -2263,7 +2262,7 @@ mod tests {
             .expect("late pre-start stop should retain its runner diagnostic");
         assert_eq!(diagnostic.kind(), crate::CommandErrorKind::CancelledBeforeStart);
         assert!(sink.stop_diagnostic.lock().unwrap().is_none());
-        assert!(sink.released.load(Ordering::SeqCst));
+        assert!(sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
     }
 
@@ -2273,9 +2272,9 @@ mod tests {
         let manager = OperationManager::new(Default::default()).unwrap();
         let backend = Arc::new(ProcessBackend::new());
         let sink = Arc::new(RecordingSink::default());
-        sink.reject_outcome_once.store(true, Ordering::SeqCst);
-        sink.reject_release_once.store(true, Ordering::SeqCst);
-        sink.reject_settlement_once.store(true, Ordering::SeqCst);
+        sink.reject_outcome_once.store_seq_cst(true);
+        sink.reject_release_once.store_seq_cst(true);
+        sink.reject_settlement_once.store_seq_cst(true);
         let reservation_released = Arc::new(AtomicBool::new(false));
         let lease_created = Arc::new(AtomicBool::new(false));
         let operation_backend = Arc::clone(&backend);
@@ -2307,9 +2306,9 @@ mod tests {
                 let reservation = Reservation::new(
                     1,
                     1,
-                    move |_| operation_reservation_released.store(true, Ordering::SeqCst),
+                    move |_| operation_reservation_released.store_seq_cst(true),
                     move |_| {
-                        operation_lease_created.store(true, Ordering::SeqCst);
+                        operation_lease_created.store_seq_cst(true);
                         crate::execution::contracts::ReservationLease::new(|| {})
                     },
                 );
@@ -2348,14 +2347,14 @@ mod tests {
         ));
         operation.wait_settlement().unwrap();
         assert!(!marker.exists(), "the second deadline check must still prevent spawn");
-        assert_eq!(clock_calls.load(Ordering::SeqCst), 3);
-        assert!(reservation_released.load(Ordering::SeqCst));
-        assert!(!lease_created.load(Ordering::SeqCst));
-        assert!(!sink.reject_outcome_once.load(Ordering::SeqCst));
-        assert!(!sink.reject_release_once.load(Ordering::SeqCst));
-        assert!(!sink.reject_settlement_once.load(Ordering::SeqCst));
+        assert_eq!(clock_calls.load_seq_cst(), 3);
+        assert!(reservation_released.load_seq_cst());
+        assert!(!lease_created.load_seq_cst());
+        assert!(!sink.reject_outcome_once.load_seq_cst());
+        assert!(!sink.reject_release_once.load_seq_cst());
+        assert!(!sink.reject_settlement_once.load_seq_cst());
         assert!(sink.outcome.lock().unwrap().is_none());
-        assert!(!sink.released.load(Ordering::SeqCst));
+        assert!(!sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().is_none());
     }
 
@@ -2413,7 +2412,7 @@ mod tests {
             sink.outcome.lock().unwrap().take(),
             Some(OperationOutcome::Failed(_))
         ));
-        assert!(sink.released.load(Ordering::SeqCst));
+        assert!(sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
     }
 
@@ -2480,7 +2479,7 @@ mod tests {
             sink.outcome.lock().unwrap().take(),
             Some(OperationOutcome::Succeeded(output)) if output.stdout() == b"managed-ok"
         ));
-        assert!(sink.released.load(Ordering::SeqCst));
+        assert!(sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
     }
 
@@ -2508,7 +2507,7 @@ mod tests {
                     move |_| {
                         let released = Arc::clone(&operation_capacity_released);
                         crate::execution::contracts::ReservationLease::new(move || {
-                            released.store(true, Ordering::SeqCst);
+                            released.store_seq_cst(true);
                         })
                     },
                 );
@@ -2548,9 +2547,9 @@ mod tests {
             sink.outcome.lock().unwrap().take(),
             Some(OperationOutcome::Succeeded(output)) if output.stdout() == b"resource-input"
         ));
-        assert!(sink.released.load(Ordering::SeqCst));
+        assert!(sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().as_ref().unwrap().all_released());
-        assert!(capacity_released.load(Ordering::SeqCst));
+        assert!(capacity_released.load_seq_cst());
     }
 
     #[cfg(unix)]
@@ -2576,7 +2575,7 @@ mod tests {
                     move |_| {
                         let released = Arc::clone(&operation_capacity_released);
                         crate::execution::contracts::ReservationLease::new(move || {
-                            released.store(true, Ordering::SeqCst);
+                            released.store_seq_cst(true);
                         })
                     },
                 );
@@ -2615,7 +2614,7 @@ mod tests {
             operation.wait_outcome().unwrap(),
             OperationOutcome::Succeeded(())
         ));
-        assert!(!sink.released.load(Ordering::SeqCst));
+        assert!(!sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().is_none());
         let outcome = sink.outcome.lock().unwrap().take().unwrap();
         assert!(matches!(
@@ -2646,9 +2645,9 @@ mod tests {
             RecoveryRetryError::OwnerAlreadyConsumed
         );
         operation.wait_settlement().unwrap();
-        assert!(!capacity_released.load(Ordering::SeqCst));
+        assert!(!capacity_released.load_seq_cst());
         drop(owner);
-        assert!(capacity_released.load(Ordering::SeqCst));
+        assert!(capacity_released.load_seq_cst());
     }
 
     #[cfg(unix)]
@@ -2657,7 +2656,7 @@ mod tests {
         let manager = OperationManager::new(Default::default()).unwrap();
         let backend = Arc::new(ProcessBackend::new());
         let sink = Arc::new(RecordingSink::default());
-        sink.reject_recovery_once.store(true, Ordering::SeqCst);
+        sink.reject_recovery_once.store_seq_cst(true);
         let capacity_released = Arc::new(AtomicBool::new(false));
         let operation_backend = Arc::clone(&backend);
         let operation_sink = Arc::clone(&sink);
@@ -2675,7 +2674,7 @@ mod tests {
                     move |_| {
                         let released = Arc::clone(&operation_capacity_released);
                         crate::execution::contracts::ReservationLease::new(move || {
-                            released.store(true, Ordering::SeqCst);
+                            released.store_seq_cst(true);
                         })
                     },
                 );
@@ -2714,8 +2713,8 @@ mod tests {
             operation.wait_outcome().unwrap(),
             OperationOutcome::Succeeded(())
         ));
-        assert_eq!(sink.recovery_attempts.load(Ordering::SeqCst), 2);
-        assert!(!sink.released.load(Ordering::SeqCst));
+        assert_eq!(sink.recovery_attempts.load_seq_cst(), 2);
+        assert!(!sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().is_none());
         assert!(matches!(
             sink.outcome.lock().unwrap().take(),
@@ -2739,9 +2738,9 @@ mod tests {
         assert!(!owner.is_complete());
         owner.retry_cleanup().unwrap();
         operation.wait_settlement().unwrap();
-        assert!(!capacity_released.load(Ordering::SeqCst));
+        assert!(!capacity_released.load_seq_cst());
         drop(owner);
-        assert!(capacity_released.load(Ordering::SeqCst));
+        assert!(capacity_released.load_seq_cst());
     }
 
     #[cfg(unix)]
@@ -2750,8 +2749,8 @@ mod tests {
         let manager = OperationManager::new(Default::default()).unwrap();
         let backend = Arc::new(ProcessBackend::new());
         let sink = Arc::new(RecordingSink::default());
-        sink.reject_outcome_once.store(true, Ordering::SeqCst);
-        sink.reject_recovery_once.store(true, Ordering::SeqCst);
+        sink.reject_outcome_once.store_seq_cst(true);
+        sink.reject_recovery_once.store_seq_cst(true);
         let capacity_released = Arc::new(AtomicBool::new(false));
         let operation_backend = Arc::clone(&backend);
         let operation_sink = Arc::clone(&sink);
@@ -2769,7 +2768,7 @@ mod tests {
                     move |_| {
                         let released = Arc::clone(&operation_capacity_released);
                         crate::execution::contracts::ReservationLease::new(move || {
-                            released.store(true, Ordering::SeqCst);
+                            released.store_seq_cst(true);
                         })
                     },
                 );
@@ -2808,10 +2807,10 @@ mod tests {
             operation.wait_outcome().unwrap(),
             OperationOutcome::Succeeded(())
         ));
-        assert_eq!(sink.recovery_attempts.load(Ordering::SeqCst), 2);
-        assert!(!sink.released.load(Ordering::SeqCst));
+        assert_eq!(sink.recovery_attempts.load_seq_cst(), 2);
+        assert!(!sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().is_none());
-        assert!(!sink.reject_outcome_once.load(Ordering::SeqCst));
+        assert!(!sink.reject_outcome_once.load_seq_cst());
         assert!(sink.outcome.lock().unwrap().is_none());
 
         let owner = sink
@@ -2826,9 +2825,9 @@ mod tests {
             .retry_cleanup()
             .expect("recovery owner should release retained preparation inputs");
         assert!(owner.is_complete());
-        assert!(!capacity_released.load(Ordering::SeqCst));
+        assert!(!capacity_released.load_seq_cst());
         drop(owner);
-        assert!(capacity_released.load(Ordering::SeqCst));
+        assert!(capacity_released.load_seq_cst());
         assert!(operation.wait_settlement().unwrap().all_released());
     }
 
@@ -2863,7 +2862,7 @@ mod tests {
         }));
 
         assert!(result.is_err(), "the injected panic should unwind the test helper");
-        assert_eq!(joined.load(Ordering::SeqCst), 1, "guard should join its worker once");
+        assert_eq!(joined.load_seq_cst(), 1, "guard should join its worker once");
     }
 
     #[cfg(unix)]
@@ -2930,7 +2929,7 @@ mod tests {
         cleanup_started_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("backend cleanup should reach the gated capacity lease");
-        assert_eq!(cleanup_count.load(Ordering::SeqCst), 1);
+        assert_eq!(cleanup_count.load_seq_cst(), 1);
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let outcome = loop {
             if let Some(outcome) = operation.try_take_outcome().unwrap() {
@@ -2950,8 +2949,8 @@ mod tests {
         let snapshot = qubit_operation::OperationControl::snapshot(&*adapter_state);
         assert!(!snapshot.input_released);
         assert!(snapshot.settlement.is_none());
-        assert!(!reservation_released.load(Ordering::SeqCst));
-        assert!(!capacity_released.load(Ordering::SeqCst));
+        assert!(!reservation_released.load_seq_cst());
+        assert!(!capacity_released.load_seq_cst());
 
         if panic_before_gate_release {
             panic!("injected panic while cleanup gate is held");
@@ -2963,9 +2962,9 @@ mod tests {
         let snapshot = qubit_operation::OperationControl::snapshot(&*adapter_state);
         assert!(snapshot.input_released);
         assert!(snapshot.settlement.is_some());
-        assert!(reservation_released.load(Ordering::SeqCst));
-        assert!(capacity_released.load(Ordering::SeqCst));
-        assert_eq!(cleanup_count.load(Ordering::SeqCst), 1);
+        assert!(reservation_released.load_seq_cst());
+        assert!(capacity_released.load_seq_cst());
+        assert_eq!(cleanup_count.load_seq_cst(), 1);
     }
 
     #[cfg(unix)]
@@ -2973,7 +2972,7 @@ mod tests {
     fn test_deferred_reaper_owner_transfers_before_backend_release_and_settlement() {
         let manager = OperationManager::new(Default::default()).unwrap();
         let sink = Arc::new(RecordingSink::default());
-        sink.reject_recovery_once.store(true, Ordering::SeqCst);
+        sink.reject_recovery_once.store_seq_cst(true);
         let capacity_released = Arc::new(AtomicBool::new(false));
         let reservation_released = Arc::new(AtomicBool::new(false));
         let operation_sink = Arc::clone(&sink);
@@ -2988,11 +2987,11 @@ mod tests {
                 let reservation = Reservation::new(
                     1,
                     1,
-                    move |_| operation_reservation_released.store(true, Ordering::SeqCst),
+                    move |_| operation_reservation_released.store_seq_cst(true),
                     move |_| {
                         let released = Arc::clone(&operation_capacity_released);
                         ReservationLease::new(move || {
-                            released.store(true, Ordering::SeqCst);
+                            released.store_seq_cst(true);
                         })
                     },
                 );
@@ -3040,10 +3039,10 @@ mod tests {
             operation.wait_outcome().unwrap(),
             OperationOutcome::Succeeded(())
         ));
-        assert_eq!(sink.recovery_attempts.load(Ordering::SeqCst), 2);
-        assert!(reservation_released.load(Ordering::SeqCst));
-        assert!(!capacity_released.load(Ordering::SeqCst));
-        assert!(!sink.released.load(Ordering::SeqCst));
+        assert_eq!(sink.recovery_attempts.load_seq_cst(), 2);
+        assert!(reservation_released.load_seq_cst());
+        assert!(!capacity_released.load_seq_cst());
+        assert!(!sink.released.load_seq_cst());
         assert!(sink.settlement.lock().unwrap().is_none());
         operation.wait_settlement().unwrap();
 
@@ -3062,7 +3061,7 @@ mod tests {
         cleanup_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(owner.is_complete());
         drop(owner);
-        assert!(capacity_released.load(Ordering::SeqCst));
+        assert!(capacity_released.load_seq_cst());
     }
 
     struct RetrySink {
@@ -3086,10 +3085,11 @@ mod tests {
         }
 
         fn retain_recovery_owner(&self, owner: Box<dyn RecoveryOwner>) -> Result<(), RecoveryPublishFailure> {
-            self.attempts.fetch_add(1, Ordering::SeqCst);
+            self.attempts.seq_cst().fetch_add(1);
             if self
                 .rejections_left
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| remaining.checked_sub(1))
+                .seq_cst()
+                .try_fetch_update(|remaining| remaining.checked_sub(1))
                 .is_ok()
             {
                 return Err(RecoveryPublishFailure {
@@ -3127,7 +3127,7 @@ mod tests {
 
         assert!(schedule_recovery_transfer(sink_port, Box::new(TestOwner)).is_ok());
 
-        assert_eq!(sink.attempts.load(Ordering::SeqCst), 4);
+        assert_eq!(sink.attempts.load_seq_cst(), 4);
         let retained = sink
             .retained
             .lock()
@@ -3154,7 +3154,7 @@ mod tests {
         let owner =
             schedule_recovery_transfer(sink_port, owner).expect_err("disconnected store must return owner to backend");
         assert_eq!(
-            sink.attempts.load(Ordering::SeqCst),
+            sink.attempts.load_seq_cst(),
             1,
             "disconnect is not retried as capacity"
         );

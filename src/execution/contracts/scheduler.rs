@@ -56,9 +56,8 @@ pub trait Scheduler: Send + Sync {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
-    use std::task::Waker;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
+        use std::task::Waker;
 
     use qubit_operation::ClockDomainId;
     use qubit_operation::ClockSource;
@@ -82,11 +81,11 @@ mod tests {
         fn request_stop(&self, _reason: qubit_operation::StopReason) {}
     }
 
-    struct CompatibilityScheduler(std::sync::atomic::AtomicUsize);
+    struct CompatibilityScheduler(qubit_atomic::atomic::primitive::AtomicUsize);
 
     impl Scheduler for CompatibilityScheduler {
         fn try_reserve(&self, _input_bytes: usize) -> Result<Reservation, CapacityFailure> {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
             Ok(Reservation::new(9, 12, |_| {}, |_| ReservationLease::new(|| {})))
         }
 
@@ -112,8 +111,8 @@ mod tests {
 
     impl Scheduler for RejectingCompatibilityScheduler {
         fn try_reserve(&self, input_bytes: usize) -> Result<Reservation, CapacityFailure> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.input_bytes.store(input_bytes, Ordering::SeqCst);
+            self.calls.seq_cst().fetch_add(1);
+            self.input_bytes.store_seq_cst(input_bytes);
             Err(CapacityFailure::QueueFull)
         }
 
@@ -152,12 +151,12 @@ mod tests {
 
     #[test]
     fn test_default_context_reservation_delegates_to_legacy_scheduler_method() {
-        let scheduler = CompatibilityScheduler(std::sync::atomic::AtomicUsize::new(0));
+        let scheduler = CompatibilityScheduler(qubit_atomic::atomic::primitive::AtomicUsize::new(0));
 
         let reservation = scheduler.try_reserve_until(23, None).unwrap();
 
         assert!(reservation.belongs_to(9));
-        assert_eq!(scheduler.0.load(Ordering::SeqCst), 1);
+        assert_eq!(scheduler.0.load_seq_cst(), 1);
     }
 
     #[test]
@@ -170,13 +169,13 @@ mod tests {
             budget: None,
         })
         .unwrap();
-        let scheduler = CompatibilityScheduler(std::sync::atomic::AtomicUsize::new(0));
+        let scheduler = CompatibilityScheduler(qubit_atomic::atomic::primitive::AtomicUsize::new(0));
 
         assert_eq!(
             scheduler.try_reserve_until(23, Some(context)).unwrap_err(),
             CapacityFailure::DeadlineExpired
         );
-        assert_eq!(scheduler.0.load(Ordering::SeqCst), 0);
+        assert_eq!(scheduler.0.load_seq_cst(), 0);
     }
 
     #[test]
@@ -191,8 +190,8 @@ mod tests {
             scheduler.try_reserve_until(29, Some(context)).unwrap_err(),
             CapacityFailure::QueueFull
         );
-        assert_eq!(scheduler.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(scheduler.input_bytes.load(Ordering::SeqCst), 29);
+        assert_eq!(scheduler.calls.load_seq_cst(), 1);
+        assert_eq!(scheduler.input_bytes.load_seq_cst(), 29);
     }
 
     #[test]
@@ -210,7 +209,7 @@ mod tests {
         let reservation = scheduler.try_reserve_until(37, Some(context)).unwrap();
 
         assert!(reservation.belongs_to(9));
-        assert_eq!(scheduler.0.load(Ordering::SeqCst), 1);
+        assert_eq!(scheduler.0.load_seq_cst(), 1);
     }
 
     #[test]
@@ -222,17 +221,17 @@ mod tests {
             41,
             move |token| {
                 assert_eq!(token, 41);
-                observed.fetch_add(1, Ordering::SeqCst);
+                observed.seq_cst().fetch_add(1);
             },
             |_| ReservationLease::new(|| {}),
         );
         assert!(permit.belongs_to(7));
         assert!(!permit.belongs_to(8));
-        assert_eq!(releases.load(Ordering::SeqCst), 0);
+        assert_eq!(releases.load_seq_cst(), 0);
         let activated_owner = permit;
-        assert_eq!(releases.load(Ordering::SeqCst), 0);
+        assert_eq!(releases.load_seq_cst(), 0);
         drop(activated_owner);
-        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(releases.load_seq_cst(), 1);
     }
 
     #[test]
@@ -244,20 +243,20 @@ mod tests {
             7,
             42,
             move |_| {
-                owner_release.fetch_add(1, Ordering::SeqCst);
+                owner_release.seq_cst().fetch_add(1);
             },
             move |_| {
                 let lease_release = Arc::clone(&lease_release);
                 ReservationLease::new(move || {
-                    lease_release.fetch_add(1, Ordering::SeqCst);
+                    lease_release.seq_cst().fetch_add(1);
                 })
             },
         );
         let helper = permit.retain();
         drop(permit);
-        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(releases.load_seq_cst(), 1);
         drop(helper);
-        assert_eq!(releases.load(Ordering::SeqCst), 2);
+        assert_eq!(releases.load_seq_cst(), 2);
     }
 
     #[test]
@@ -267,7 +266,7 @@ mod tests {
         let observed = Arc::clone(&executed);
         let job = ScheduledJob {
             run: Box::new(move |_| {
-                observed.fetch_add(1, Ordering::SeqCst);
+                observed.seq_cst().fetch_add(1);
             }),
             stop: Arc::new(NoopStop),
         };
@@ -282,7 +281,7 @@ mod tests {
             .stop
             .request_stop(qubit_operation::StopReason::UserCancelled);
         (failure.job.run)(failure.permit);
-        assert_eq!(executed.load(Ordering::SeqCst), 1);
+        assert_eq!(executed.load_seq_cst(), 1);
         assert!(scheduler.wait_next().is_none());
         scheduler.close_admission();
     }
@@ -303,7 +302,7 @@ mod tests {
             .enqueue(job, permit)
             .expect_err("rejected enqueue must return the owned values");
         assert_eq!(failure.reason, CapacityFailure::QueueFull);
-        assert_eq!(scheduler.input_bytes.load(Ordering::SeqCst), 17);
+        assert_eq!(scheduler.input_bytes.load_seq_cst(), 17);
         assert!(scheduler.wait_next().is_none());
         scheduler.close_admission();
     }

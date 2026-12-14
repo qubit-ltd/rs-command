@@ -6,8 +6,7 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+use qubit_atomic::atomic::primitive::AtomicBool;
 use std::sync::mpsc::SyncSender;
 use std::sync::mpsc::sync_channel;
 
@@ -178,35 +177,35 @@ impl ReaperObserver {
     /// Performs the is complete step in the managed command execution
     /// lifecycle.
     pub(crate) fn is_complete(&self) -> bool {
-        self.completed.load(Ordering::Acquire)
+        self.completed.load()
     }
 
     /// Performs the mark recovery transferred step in the managed command
     /// execution lifecycle.
     pub(crate) fn mark_recovery_transferred(&self) {
-        self.recovery_transferred.store(true, Ordering::Release);
+        self.recovery_transferred.store(true);
     }
 
     /// Performs the recovery was transferred step in the managed command
     /// execution lifecycle.
     pub(crate) fn recovery_was_transferred(&self) -> bool {
-        self.recovery_transferred.load(Ordering::Acquire)
+        self.recovery_transferred.load()
     }
 
     /// Performs the mark pending step in the managed command execution
     /// lifecycle.
     pub(crate) fn mark_pending(&self) {
-        self.pending.store(true, Ordering::Release);
+        self.pending.store(true);
     }
 
     /// Performs the is pending step in the managed command execution lifecycle.
     pub(crate) fn is_pending(&self) -> bool {
-        self.pending.load(Ordering::Acquire)
+        self.pending.load()
     }
 
     /// Performs the complete step in the managed command execution lifecycle.
     pub(crate) fn complete(&self) {
-        self.completed.store(true, Ordering::Release);
+        self.completed.store(true);
         if let Some(sender) = self
             .completion_sender
             .lock()
@@ -222,8 +221,7 @@ impl ReaperObserver {
 mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -549,20 +547,20 @@ mod tests {
 
         let cleanup_state = Arc::clone(&cleanup_count);
         observer.retain_local_cleanup_owner(ReaperOwner::new(move || {
-            cleanup_state.fetch_add(1, Ordering::Relaxed);
+            cleanup_state.relaxed().fetch_add(1);
         }));
 
         assert!(observer.take_deferred_recovery_owner().is_none());
-        assert_eq!(cleanup_count.load(Ordering::Relaxed), 0);
+        assert_eq!(cleanup_count.load_relaxed(), 0);
         let owner = observer
             .take_local_cleanup_owner()
             .expect("poisoned owner lock should retain local cleanup");
         assert!(observer.take_local_cleanup_owner().is_none());
-        assert_eq!(cleanup_count.load(Ordering::Relaxed), 0);
+        assert_eq!(cleanup_count.load_relaxed(), 0);
 
         owner.run_inline();
 
-        assert_eq!(cleanup_count.load(Ordering::Relaxed), 1);
+        assert_eq!(cleanup_count.load_relaxed(), 1);
     }
 
     #[test]

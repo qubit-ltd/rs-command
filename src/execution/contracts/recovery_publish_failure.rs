@@ -35,8 +35,7 @@ impl std::fmt::Debug for RecoveryPublishFailure {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
 
     use super::RecoveryPublishFailure;
     use crate::execution::contracts::RecoveryOwner;
@@ -51,7 +50,7 @@ mod tests {
         }
 
         fn retry_cleanup(&self) -> Result<(), RecoveryRetryError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
             Ok(())
         }
     }
@@ -69,6 +68,6 @@ mod tests {
         assert!(debug.contains("cleanup owner remains retryable"));
         assert!(!failure.owner.is_complete());
         failure.owner.retry_cleanup().unwrap();
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(attempts.load_seq_cst(), 1);
     }
 }
