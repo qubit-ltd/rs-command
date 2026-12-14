@@ -10,8 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
+use qubit_atomic::atomic::primitive::AtomicU64;
 use std::task::Waker;
 
 use qubit_operation::OperationContext;
@@ -34,7 +33,7 @@ use crate::execution::contracts::ReservationLease;
 use crate::execution::contracts::ScheduledJob;
 use crate::execution::contracts::Scheduler;
 
-static NEXT_SCHEDULER_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_SCHEDULER_ID: AtomicU64 = AtomicU64::const_new(1);
 const CLOCK_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Returns an observed terminal state for a wait.
@@ -69,7 +68,7 @@ impl BoundedScheduler {
     /// * `config`: Limits active work, queued work, waiters, and queued input.
     pub fn new(config: CommandExecutionConfig) -> Result<Self, crate::execution::CommandExecutorCreateError> {
         config.validate()?;
-        let id = NEXT_SCHEDULER_ID.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_SCHEDULER_ID.relaxed().fetch_add(1);
         Ok(Self(Arc::new(Shared {
             id,
             state: Mutex::new(State {
@@ -883,9 +882,8 @@ impl Scheduler for BoundedScheduler {
 mod tests {
     use std::future::Future;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicU64;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicU64;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::task::Context;
     use std::task::Poll;
     use std::task::Wake;
@@ -930,7 +928,7 @@ mod tests {
 
     impl ClockSource for ManualDeadlineClock {
         fn now(&self) -> MonotonicTime {
-            MonotonicTime::new(self.domain, self.ticks.load(Ordering::SeqCst))
+            MonotonicTime::new(self.domain, self.ticks.load_seq_cst())
         }
 
         fn register_deadline(&self, _deadline: MonotonicTime, _waker: Waker) -> Box<dyn TimerRegistration> {
@@ -961,11 +959,11 @@ mod tests {
 
     impl Wake for CountWake {
         fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
 
         fn wake_by_ref(self: &Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
     }
 
@@ -993,8 +991,8 @@ mod tests {
         scheduler.update_waiter(id + 1, &old_waker);
         drop(permit);
 
-        assert_eq!(old.0.load(Ordering::SeqCst), 0);
-        assert_eq!(replacement.0.load(Ordering::SeqCst), 1);
+        assert_eq!(old.0.load_seq_cst(), 0);
+        assert_eq!(replacement.0.load_seq_cst(), 1);
         scheduler.cancel_waiter(id);
         assert_eq!(scheduler.snapshot().waiters, 0);
         assert_eq!(scheduler.snapshot().active, 0);
@@ -1013,7 +1011,7 @@ mod tests {
         assert_eq!(scheduler.snapshot().waiters, 1);
         scheduler.cancel_waiter(id);
         drop(permit);
-        assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+        assert_eq!(counter.0.load_seq_cst(), 0);
         assert_eq!(scheduler.snapshot().waiters, 0);
 
         scheduler.close_admission();
@@ -1166,7 +1164,7 @@ mod tests {
 
     #[test]
     fn test_enqueue_deadline_rejection_returns_job_and_reservation() {
-        use std::sync::atomic::AtomicBool;
+        use qubit_atomic::atomic::primitive::AtomicBool;
 
         let scheduler = BoundedScheduler::new(config(1, 1)).unwrap();
         let clock = Arc::new(ManualDeadlineClock {
@@ -1190,12 +1188,12 @@ mod tests {
         let callback_invoked = Arc::clone(&invoked);
         let job = ScheduledJob {
             run: Box::new(move |_| {
-                callback_invoked.store(true, Ordering::SeqCst);
+                callback_invoked.store_seq_cst(true);
             }),
             stop: Arc::new(NoopStop),
         };
 
-        clock.ticks.store(5, Ordering::SeqCst);
+        clock.ticks.store_seq_cst(5);
         assert!(matches!(
             deadline_signal.as_mut().poll(&mut task_context),
             Poll::Ready(())
@@ -1205,7 +1203,7 @@ mod tests {
             .expect_err("expired reservation should be rejected during enqueue");
 
         assert_eq!(failure.reason, CapacityFailure::DeadlineExpired);
-        assert!(!invoked.load(Ordering::SeqCst));
+        assert!(!invoked.load_seq_cst());
         assert_eq!(
             (
                 scheduler.snapshot().active,
@@ -1217,7 +1215,7 @@ mod tests {
         );
         (failure.job.run)(failure.permit);
         assert!(
-            invoked.load(Ordering::SeqCst),
+            invoked.load_seq_cst(),
             "rejected enqueue must return the original job"
         );
         assert_eq!((scheduler.snapshot().active, scheduler.snapshot().input_bytes), (0, 0));
@@ -1225,14 +1223,13 @@ mod tests {
 
     #[test]
     fn test_expired_queued_job_requests_timeout_once_before_dispatch() {
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::atomic::Ordering;
+        use qubit_atomic::atomic::primitive::AtomicUsize;
 
         struct RecordingStop(Arc<AtomicUsize>);
         impl crate::execution::contracts::StopPort for RecordingStop {
             fn request_stop(&self, reason: qubit_operation::StopReason) {
                 assert_eq!(reason, qubit_operation::StopReason::Timeout);
-                self.0.fetch_add(1, Ordering::SeqCst);
+                self.0.seq_cst().fetch_add(1);
             }
         }
 
@@ -1255,13 +1252,13 @@ mod tests {
             stop: Arc::new(RecordingStop(stop)),
         };
         scheduler.enqueue(job, permit).unwrap();
-        clock.ticks.store(5, Ordering::SeqCst);
+        clock.ticks.store_seq_cst(5);
 
         let (_, permit) = scheduler
             .try_next()
             .expect("expired work remains dispatchable after stop");
 
-        assert_eq!(stops.load(Ordering::SeqCst), 1);
+        assert_eq!(stops.load_seq_cst(), 1);
         assert_eq!((scheduler.snapshot().active, scheduler.snapshot().queued), (1, 0));
         drop(permit);
         assert_eq!((scheduler.snapshot().active, scheduler.snapshot().input_bytes), (0, 0));
@@ -1277,7 +1274,7 @@ mod tests {
         let waiter_id = scheduler.register_waiter(Some(&waker)).unwrap();
         assert_eq!(scheduler.register_waiter(None), Err(CapacityFailure::QueueFull));
         drop(permit);
-        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.0.load_seq_cst(), 1);
         assert_eq!(scheduler.snapshot().waiters, 1);
         scheduler.cancel_waiter(waiter_id);
         assert_eq!(scheduler.snapshot().waiters, 0);
@@ -1322,14 +1319,14 @@ mod tests {
 
         assert!(done_rx.recv_timeout(Duration::from_secs(2)).unwrap());
         thread.join().unwrap();
-        assert_eq!(normal.0.load(Ordering::SeqCst), 1);
+        assert_eq!(normal.0.load_seq_cst(), 1);
         assert_eq!(scheduler.snapshot().active, 0);
     }
 
     #[cfg(panic = "unwind")]
     #[test]
     fn test_try_next_delivers_job_after_panicking_waiter() {
-        use std::sync::atomic::AtomicBool;
+        use qubit_atomic::atomic::primitive::AtomicBool;
 
         let scheduler = BoundedScheduler::new(config(0, 2)).unwrap();
         let permit = scheduler.try_reserve(0).unwrap();
@@ -1338,7 +1335,7 @@ mod tests {
         scheduler
             .enqueue(
                 ScheduledJob {
-                    run: Box::new(move |_| callback_invoked.store(true, Ordering::SeqCst)),
+                    run: Box::new(move |_| callback_invoked.store_seq_cst(true)),
                     stop: Arc::new(NoopStop),
                 },
                 permit,
@@ -1353,8 +1350,8 @@ mod tests {
         let (job, permit) = scheduler.try_next().expect("queued job must be delivered");
         (job.run)(permit);
 
-        assert!(invoked.load(Ordering::SeqCst));
-        assert_eq!(normal.0.load(Ordering::SeqCst), 1);
+        assert!(invoked.load_seq_cst());
+        assert_eq!(normal.0.load_seq_cst(), 1);
     }
 
     #[cfg(panic = "unwind")]
@@ -1380,7 +1377,7 @@ mod tests {
         let (job, permit) = scheduler.wait_next().expect("queued job must be delivered");
         (job.run)(permit);
 
-        assert_eq!(normal.0.load(Ordering::SeqCst), 1);
+        assert_eq!(normal.0.load_seq_cst(), 1);
     }
 
     #[cfg(panic = "unwind")]
@@ -1396,7 +1393,7 @@ mod tests {
 
         scheduler.close_admission();
 
-        assert_eq!(normal.0.load(Ordering::SeqCst), 1);
+        assert_eq!(normal.0.load_seq_cst(), 1);
         assert_eq!(scheduler.try_reserve(0).unwrap_err(), CapacityFailure::Closed);
         drop(permit);
     }
@@ -1480,7 +1477,7 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(scheduler.snapshot().waiters, 1);
-        clock.ticks.store(5, Ordering::SeqCst);
+        clock.ticks.store_seq_cst(5);
 
         assert!(!done_rx.recv_timeout(Duration::from_secs(2)).unwrap());
         thread.join().unwrap();
@@ -1496,7 +1493,7 @@ mod tests {
 
     #[test]
     fn test_try_next_dispatches_enqueued_job_and_releases_its_permit() {
-        use std::sync::atomic::AtomicBool;
+        use qubit_atomic::atomic::primitive::AtomicBool;
 
         use crate::execution::contracts::ScheduledJob;
         use crate::execution::contracts::Scheduler;
@@ -1509,7 +1506,7 @@ mod tests {
             .enqueue(
                 ScheduledJob {
                     run: Box::new(move |_permit| {
-                        callback_invoked.store(true, Ordering::SeqCst);
+                        callback_invoked.store_seq_cst(true);
                     }),
                     stop: Arc::new(NoopStop),
                 },
@@ -1520,7 +1517,7 @@ mod tests {
         let (job, permit) = scheduler.try_next().expect("enqueued job should be available");
         (job.run)(permit);
 
-        assert!(invoked.load(Ordering::SeqCst));
+        assert!(invoked.load_seq_cst());
         assert_eq!(scheduler.snapshot().active, 0);
         assert_eq!(scheduler.snapshot().input_bytes, 0);
         assert!(scheduler.try_next().is_none());
@@ -1628,7 +1625,7 @@ mod tests {
         let observed = Arc::clone(&executed);
         let job = ScheduledJob {
             run: Box::new(move |_| {
-                observed.fetch_add(1, Ordering::SeqCst);
+                observed.seq_cst().fetch_add(1);
             }),
             stop: Arc::new(NoopStop),
         };
@@ -1638,7 +1635,7 @@ mod tests {
         Scheduler::enqueue(&scheduler, job, permit).unwrap();
         let (job, permit) = Scheduler::wait_next(&scheduler).expect("queued work should be dispatched");
         (job.run)(permit);
-        assert_eq!(executed.load(Ordering::SeqCst), 1);
+        assert_eq!(executed.load_seq_cst(), 1);
         assert_eq!(scheduler.snapshot().active, 0);
 
         Scheduler::close_admission(&scheduler);

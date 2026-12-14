@@ -476,8 +476,7 @@ fn wake(w: Option<Waker>) {
 mod tests {
     use std::io;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
 
     use qubit_io::AsyncInput;
 
@@ -491,10 +490,10 @@ mod tests {
     struct CountWake(AtomicUsize);
     impl std::task::Wake for CountWake {
         fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
         fn wake_by_ref(self: &Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
     }
 
@@ -569,7 +568,7 @@ mod tests {
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bridge.request_output_stop())).is_ok());
         assert!(bridge.output.incomplete());
         assert!(bridge.error.incomplete());
-        assert_eq!(reader_wakes.0.load(Ordering::SeqCst), 2);
+        assert_eq!(reader_wakes.0.load_seq_cst(), 2);
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bridge.close_stdin())).is_ok());
         assert!(matches!(
             bridge.input.poll_read(&mut stdout_context, &mut [0; 1]),
@@ -625,7 +624,7 @@ mod tests {
             c.poll_read(&mut context, &mut out),
             std::task::Poll::Ready(Ok(MAX_BLOCK))
         ));
-        assert!(counter.0.load(Ordering::SeqCst) > 0);
+        assert!(counter.0.load_seq_cst() > 0);
         assert!(matches!(
             c.poll_write(&mut context, &block),
             std::task::Poll::Ready(Ok(MAX_BLOCK))
@@ -828,12 +827,12 @@ mod tests {
             stderr.poll_write(&mut context, b"err"),
             std::task::Poll::Ready(Ok(3))
         ));
-        assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+        assert_eq!(counter.0.load_seq_cst(), 0);
         assert!(matches!(
             stdout.poll_write(&mut context, b"ok"),
             std::task::Poll::Ready(Ok(2))
         ));
-        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.0.load_seq_cst(), 1);
     }
 
     #[test]
@@ -859,8 +858,8 @@ mod tests {
             channel.poll_write(&mut first_context, b"r"),
             std::task::Poll::Ready(Ok(1))
         ));
-        assert_eq!(first.0.load(Ordering::SeqCst), 0);
-        assert_eq!(second.0.load(Ordering::SeqCst), 1);
+        assert_eq!(first.0.load_seq_cst(), 0);
+        assert_eq!(second.0.load_seq_cst(), 1);
 
         let channel = ByteChannel::new();
         let block = vec![4; MAX_BLOCK];
@@ -882,8 +881,8 @@ mod tests {
             channel.poll_read(&mut first_context, &mut output),
             std::task::Poll::Ready(Ok(1))
         ));
-        assert_eq!(first.0.load(Ordering::SeqCst), 0);
-        assert_eq!(second.0.load(Ordering::SeqCst), 2);
+        assert_eq!(first.0.load_seq_cst(), 0);
+        assert_eq!(second.0.load_seq_cst(), 2);
     }
 
     #[test]
@@ -892,8 +891,8 @@ mod tests {
         let counter = Arc::new(CountWake(AtomicUsize::new(0)));
         let waker = std::task::Waker::from(counter.clone());
         waker.wake_by_ref();
-        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
-        counter.0.store(0, Ordering::SeqCst);
+        assert_eq!(counter.0.load_seq_cst(), 1);
+        counter.0.store_seq_cst(0);
         let mut context = std::task::Context::from_waker(&waker);
         let mut output = [0; 1];
 
@@ -911,7 +910,7 @@ mod tests {
             std::task::Poll::Ready(Ok(1))
         ));
 
-        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.0.load_seq_cst(), 1);
         assert!(matches!(
             channel.poll_read(&mut context, &mut output),
             std::task::Poll::Ready(Ok(1))
@@ -1309,7 +1308,7 @@ mod tests {
             channel.poll_read(&mut context, &mut output),
             std::task::Poll::Ready(Ok(MAX_BLOCK))
         ));
-        assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(waker_counter.0.load_seq_cst(), 1);
         assert!(matches!(
             channel.poll_write(&mut context, b"x"),
             std::task::Poll::Ready(Ok(1))
@@ -1425,7 +1424,7 @@ mod tests {
             match first {
                 std::task::Poll::Ready(Ok(1)) => assert_eq!(&output, b"r"),
                 std::task::Poll::Pending => {
-                    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+                    assert_eq!(counter.0.load_seq_cst(), 1);
                     assert!(matches!(
                         c.poll_read(&mut context, &mut output),
                         std::task::Poll::Ready(Ok(1))
@@ -1454,7 +1453,7 @@ mod tests {
         ));
         channel.close_writer();
 
-        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.0.load_seq_cst(), 1);
         assert!(matches!(
             channel.poll_read(&mut context, &mut [0; 1]),
             std::task::Poll::Ready(Ok(0))
@@ -1481,7 +1480,7 @@ mod tests {
 
         channel.drop_reader();
 
-        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.0.load_seq_cst(), 1);
         assert!(matches!(
             channel.poll_write(&mut context, b"reader is gone"),
             std::task::Poll::Ready(Err(ref error)) if error.kind() == io::ErrorKind::BrokenPipe
@@ -1651,7 +1650,7 @@ mod tests {
         ));
         channel.stop_output();
 
-        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.0.load_seq_cst(), 1);
         assert!(matches!(
             channel.poll_read(&mut context, &mut output),
             std::task::Poll::Ready(Ok(0))
@@ -1768,7 +1767,7 @@ mod tests {
             std::task::Poll::Pending
         ));
         reader_channel.stop_output();
-        assert_eq!(reader_counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_counter.0.load_seq_cst(), 1);
         assert!(matches!(
             reader_channel.poll_read(&mut reader_context, &mut [0; 1]),
             std::task::Poll::Ready(Ok(0))
@@ -1792,7 +1791,7 @@ mod tests {
 
         writer_channel.stop_output();
 
-        assert_eq!(writer_counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(writer_counter.0.load_seq_cst(), 1);
         assert!(matches!(
             writer_channel.poll_write(&mut writer_context, b"after stop"),
             std::task::Poll::Ready(Ok(10))
@@ -1836,7 +1835,7 @@ mod tests {
             first.poll_write(&mut writer_context, b"blocked"),
             std::task::Poll::Pending
         ));
-        assert!(reader_counter.0.load(Ordering::SeqCst) > 0);
+        assert!(reader_counter.0.load_seq_cst() > 0);
 
         let mut drained = vec![0; CHANNEL_CAPACITY];
         let mut offset = 0;
@@ -1847,7 +1846,7 @@ mod tests {
             }
         }
         assert!(drained.iter().all(|byte| *byte == b'a'));
-        assert!(writer_counter.0.load(Ordering::SeqCst) > 0);
+        assert!(writer_counter.0.load_seq_cst() > 0);
         let budget = Arc::new(OutputBudget::new(3));
         let second = ByteChannel::with_policy(SessionStreamPolicy::TerminateAfterBytes(3), Some(budget.clone()));
         assert_eq!(

@@ -138,8 +138,7 @@ pub(crate) trait OutputEndpointState: Send + Sync {
 mod tests {
     use std::io;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicBool;
 
     use super::SessionBridge;
 
@@ -166,7 +165,7 @@ mod tests {
         }
 
         fn close_stdin(&self) {
-            self.stdin_closed.store(true, Ordering::SeqCst);
+            self.stdin_closed.store_seq_cst(true);
         }
     }
 
@@ -182,7 +181,7 @@ mod tests {
         bridge.close_stdin();
         assert_eq!(*implementation.stdout.lock().unwrap(), b"out");
         assert_eq!(*implementation.stderr.lock().unwrap(), b"err");
-        assert!(implementation.stdin_closed.load(Ordering::SeqCst));
+        assert!(implementation.stdin_closed.load_seq_cst());
 
         bridge.request_output_stop();
         bridge.record_stdin_broken_pipe();
