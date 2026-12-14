@@ -63,7 +63,14 @@ qubit-clock = "^0.13"
 qubit-redact = { version = "^0.11", default-features = false }
 qubit-operation = "^0.3"
 qubit-io = { version = "^0.19", default-features = false, optional = true }
-qubit-atomic = { version = "~0.19.0", path = "../rs-atomic" }
+qubit-atomic = { version = "0.19", path = "../rs-atomic" }
+
+[workspace.metadata.rs-infra]
+verify-path-dependency-branches = true
+
+[workspace.metadata.rs-infra.path-dependencies."../rs-atomic"]
+git = "https://github.com/qubit-ltd/rs-atomic.git"
+branch = "dev-starfish"
 
 [target.'cfg(unix)'.dependencies]
 libc = "^0.2"
