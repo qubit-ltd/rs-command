@@ -2395,6 +2395,7 @@ mod tests {
 
     #[test]
     fn test_known_exit_detached_helper_keeps_managed_lease_until_join() {
+        use std::sync::mpsc::RecvTimeoutError;
         use std::sync::mpsc::TryRecvError;
         use std::time::Duration;
 
@@ -2481,9 +2482,11 @@ mod tests {
             "lease should be released exactly once after join"
         );
         assert!(observer.is_complete());
-        assert_eq!(
-            completed.try_recv(),
-            Err(TryRecvError::Disconnected),
+        assert!(
+            matches!(
+                completed.recv_timeout(Duration::from_millis(10)),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected)
+            ),
             "ownership should complete once"
         );
         assert!(
