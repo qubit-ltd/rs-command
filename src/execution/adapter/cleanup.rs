@@ -238,6 +238,7 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel(1);
         drop(receiver);
         let recovery = RecoverySender::new(sender, 1);
+        assert_eq!(recovery.outstanding().load(), 0, "new recovery sender starts with no reservations");
         let error = recovery.try_send(item).unwrap_err();
 
         let item = match error {
