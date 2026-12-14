@@ -10,9 +10,8 @@ use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+use qubit_atomic::atomic::primitive::AtomicU64;
+use qubit_atomic::atomic::primitive::AtomicUsize;
 use std::sync::mpsc;
 use std::task::Wake;
 use std::task::Waker;
@@ -56,7 +55,7 @@ impl ManualClock {
         })
     }
     fn advance_to(&self, ticks: u64) {
-        self.ticks.store(ticks, Ordering::SeqCst);
+        self.ticks.store_seq_cst(ticks);
     }
     fn context(self: &Arc<Self>, deadline: u64) -> OperationContext {
         let source: Arc<dyn ClockSource> = self.clone();
@@ -74,7 +73,7 @@ impl TimerRegistration for NoopRegistration {
 }
 impl ClockSource for ManualClock {
     fn now(&self) -> MonotonicTime {
-        MonotonicTime::new(self.domain, self.ticks.load(Ordering::SeqCst))
+        MonotonicTime::new(self.domain, self.ticks.load_seq_cst())
     }
     fn register_deadline(&self, _: MonotonicTime, _: Waker) -> Box<dyn TimerRegistration> {
         Box::new(NoopRegistration)
@@ -119,7 +118,7 @@ impl StopPort for GatedStop {
 struct Counter(AtomicUsize);
 impl Wake for Counter {
     fn wake(self: Arc<Self>) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.0.seq_cst().fetch_add(1);
     }
 }
 fn config(active: usize, queued: usize, waiters: usize, bytes: usize) -> CommandExecutionConfig {
@@ -319,7 +318,7 @@ fn assert_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_c
         .enqueue(
             ScheduledJob {
                 run: Box::new(move |_| {
-                    failed_job_ran.fetch_add(1, Ordering::SeqCst);
+                    failed_job_ran.seq_cst().fetch_add(1);
                 }),
                 stop: Arc::new(PanickingStop),
             },
@@ -329,7 +328,7 @@ fn assert_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_c
     scheduler
         .enqueue(
             job(move |_| {
-                later_ran.fetch_add(1, Ordering::SeqCst);
+                later_ran.seq_cst().fetch_add(1);
             }),
             later,
         )
@@ -338,13 +337,13 @@ fn assert_try_next_timeout_callback_panic_removes_only_failed_job_and_releases_c
 
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scheduler.try_next()));
     assert_eq!(*panic.unwrap_err().downcast::<&str>().unwrap(), "stop callback panic");
-    assert_eq!(failed_ran.load(Ordering::SeqCst), 0);
-    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    assert_eq!(failed_ran.load_seq_cst(), 0);
+    assert_eq!(ran.load_seq_cst(), 0);
     assert_timeout_callback_panic_releases_job(&scheduler);
 
     let (job, permit) = scheduler.try_next().unwrap();
     (job.run)(permit);
-    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    assert_eq!(ran.load_seq_cst(), 1);
     assert_eq!(
         (
             scheduler.snapshot().active,
@@ -380,7 +379,7 @@ fn assert_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progres
         .enqueue(
             ScheduledJob {
                 run: Box::new(move |_| {
-                    failed_job_ran.fetch_add(1, Ordering::SeqCst);
+                    failed_job_ran.seq_cst().fetch_add(1);
                 }),
                 stop: Arc::new(PanickingStop),
             },
@@ -390,7 +389,7 @@ fn assert_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progres
     scheduler
         .enqueue(
             job(move |_| {
-                later_ran.fetch_add(1, Ordering::SeqCst);
+                later_ran.seq_cst().fetch_add(1);
             }),
             later,
         )
@@ -403,13 +402,13 @@ fn assert_wait_next_timeout_callback_panic_preserves_panic_and_scheduler_progres
         *thread.join().unwrap_err().downcast::<&str>().unwrap(),
         "stop callback panic"
     );
-    assert_eq!(failed_ran.load(Ordering::SeqCst), 0);
-    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    assert_eq!(failed_ran.load_seq_cst(), 0);
+    assert_eq!(ran.load_seq_cst(), 0);
     assert_timeout_callback_panic_releases_job(&scheduler);
 
     let (job, permit) = scheduler.wait_next().unwrap();
     (job.run)(permit);
-    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    assert_eq!(ran.load_seq_cst(), 1);
     assert_eq!(
         (
             scheduler.snapshot().active,
@@ -461,7 +460,7 @@ fn test_waiter_registration_cancel_and_release_are_race_safe() {
     let w = Waker::from(counter.clone());
     let id = s.register_waiter_if_full(0, &w).unwrap().unwrap();
     drop(p);
-    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+    assert_eq!(counter.0.load_seq_cst(), 1);
     s.cancel_waiter(id);
     assert_eq!(s.snapshot().waiters, 0);
     assert!(s.register_waiter_if_full(0, &w).unwrap().is_none());
@@ -570,7 +569,7 @@ fn test_manual_clock_deadline_rejects_and_expired_accepted_job_dispatches_comple
         ScheduledJob {
             run: Box::new(move |_| {
                 assert!(run_stops.lock().unwrap().contains(&StopReason::Timeout));
-                count.fetch_add(1, Ordering::SeqCst);
+                count.seq_cst().fetch_add(1);
             }),
             stop: stop_port,
         },
@@ -582,7 +581,7 @@ fn test_manual_clock_deadline_rejects_and_expired_accepted_job_dispatches_comple
     let (expired_job, permit) = s.try_next().unwrap();
     (expired_job.run)(permit);
     assert_eq!(stops.lock().unwrap().as_slice(), &[StopReason::Timeout]);
-    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    assert_eq!(ran.load_seq_cst(), 1);
     assert_eq!((s.snapshot().active, s.snapshot().queued), (0, 0));
 }
 
@@ -610,7 +609,7 @@ fn test_enqueue_rejects_reservation_that_expires_after_acceptance_and_returns_ow
         .enqueue(
             ScheduledJob {
                 run: Box::new(move |_| {
-                    callback_ran.fetch_add(1, Ordering::SeqCst);
+                    callback_ran.seq_cst().fetch_add(1);
                 }),
                 stop: Arc::new(RecordingStop(Arc::clone(&stop_reasons))),
             },
@@ -620,7 +619,7 @@ fn test_enqueue_rejects_reservation_that_expires_after_acceptance_and_returns_ow
 
     assert_eq!(failure.reason, CapacityFailure::DeadlineExpired);
     assert!(stop_reasons.lock().unwrap().is_empty());
-    assert_eq!(ran.load(Ordering::SeqCst), 0);
+    assert_eq!(ran.load_seq_cst(), 0);
     assert_eq!(
         (
             scheduler.snapshot().active,

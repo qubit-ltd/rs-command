@@ -21,8 +21,7 @@ pub(in crate::execution) use wait_outcome::WaitOutcome;
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::task::Wake;
     use std::task::Waker;
 
@@ -32,7 +31,7 @@ mod tests {
     struct CountWake(AtomicUsize);
     impl Wake for CountWake {
         fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
     }
     fn config() -> CommandExecutionConfig {
@@ -52,7 +51,7 @@ mod tests {
         let waker = Waker::from(counter.clone());
         scheduler.register_waiter(Some(&waker)).unwrap();
         drop(permit);
-        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.0.load_seq_cst(), 1);
         assert_eq!(scheduler.snapshot().input_bytes, 0);
     }
     #[test]

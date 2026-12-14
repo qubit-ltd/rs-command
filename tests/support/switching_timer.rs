@@ -8,8 +8,7 @@
 //! Timer that changes clock domains after its first clock observation.
 
 use std::io;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
+use qubit_atomic::atomic::primitive::AtomicUsize;
 
 use qubit_clock::ManualMonotonicClock;
 use qubit_clock::MonotonicClock;
@@ -44,7 +43,7 @@ impl SwitchingTimer {
 
 impl Timer for SwitchingTimer {
     fn clock(&self) -> &dyn MonotonicClock {
-        if self.observations.fetch_add(1, Ordering::Relaxed) < self.stable_observations {
+        if self.observations.relaxed().fetch_add(1) < self.stable_observations {
             &self.first
         } else {
             &self.second

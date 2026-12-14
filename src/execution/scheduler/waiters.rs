@@ -65,8 +65,7 @@ impl Waiters {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
     use std::task::Wake;
     use std::task::Waker;
 
@@ -76,11 +75,11 @@ mod tests {
 
     impl Wake for CountWake {
         fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
 
         fn wake_by_ref(self: &Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.seq_cst().fetch_add(1);
         }
     }
 
@@ -115,8 +114,8 @@ mod tests {
             waker.wake();
         }
 
-        assert_eq!(old.0.load(Ordering::SeqCst), 0);
-        assert_eq!(replacement.0.load(Ordering::SeqCst), 1);
+        assert_eq!(old.0.load_seq_cst(), 0);
+        assert_eq!(replacement.0.load_seq_cst(), 1);
         assert!(waiters.wake_all().is_empty());
     }
 
@@ -137,8 +136,8 @@ mod tests {
             waker.wake();
         }
 
-        assert_eq!(removed.0.load(Ordering::SeqCst), 0);
-        assert_eq!(retained.0.load(Ordering::SeqCst), 1);
+        assert_eq!(removed.0.load_seq_cst(), 0);
+        assert_eq!(retained.0.load_seq_cst(), 1);
         assert_eq!(waiters.len(), 1);
     }
 
@@ -149,7 +148,7 @@ mod tests {
 
         waker.wake_by_ref();
 
-        assert_eq!(wake.0.load(Ordering::SeqCst), 1);
+        assert_eq!(wake.0.load_seq_cst(), 1);
         assert_eq!(Arc::strong_count(&wake), 2);
     }
 }
