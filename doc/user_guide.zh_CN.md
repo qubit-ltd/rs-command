@@ -141,7 +141,7 @@ Windows 上的 helper cancellation 限制仍然适用：取消请求成功并不
 
 ### 安装
 
-使用 Rust 1.94 或更高版本，在应用中添加：
+使用 Rust 1.100.1 或更高版本，在应用中添加：
 
 ```toml
 [dependencies]

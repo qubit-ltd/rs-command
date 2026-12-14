@@ -141,7 +141,7 @@ The success criterion is simple: run `git status --short`, return its stdout as 
 
 ### Install
 
-Add the crate to the application using Rust 1.94 or newer:
+Add the crate to the application using Rust 1.100.1 or newer:
 
 ```toml
 [dependencies]
