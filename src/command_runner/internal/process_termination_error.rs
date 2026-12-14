@@ -92,7 +92,13 @@ mod tests {
         let error = ProcessTerminationError {
             cleanup_failures: Vec::new(),
         }
-        .into_command_error(StopReason::OutputReadFailed { status: None }, "command");
+        .into_command_error(
+            StopReason::OutputReadFailed {
+                status: None,
+                stream: crate::OutputStream::Stdout,
+            },
+            "command",
+        );
 
         assert_eq!(error.kind(), CommandErrorKind::WaitFailed);
         assert!(matches!(

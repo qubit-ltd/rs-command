@@ -14,6 +14,7 @@ use std::time::Duration;
 use qubit_clock::TimeError;
 
 use super::stop_reason::StopReason;
+use crate::OutputStream;
 
 /// Terminal event produced by the command monitoring loop.
 pub(super) enum RunEvent {
@@ -47,6 +48,8 @@ pub(super) enum RunEvent {
     OutputReadFailed {
         /// Direct-child status already observed while collecting output.
         status: Option<ExitStatus>,
+        /// Stream whose read failure triggered process termination.
+        stream: OutputStream,
     },
     /// Waiting for the direct child failed.
     WaitFailed(
@@ -84,7 +87,7 @@ impl RunEvent {
                 observed,
                 status,
             }),
-            Self::OutputReadFailed { status } => Err(StopReason::OutputReadFailed { status }),
+            Self::OutputReadFailed { status, stream } => Err(StopReason::OutputReadFailed { status, stream }),
             Self::WaitFailed(source) => Err(StopReason::WaitFailed(source)),
             Self::TimeFailed { source, status } => Err(StopReason::TimeFailed { source, status }),
         }

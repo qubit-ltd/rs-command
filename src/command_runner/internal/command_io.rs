@@ -15,7 +15,6 @@ use qubit_clock::TimeError;
 use super::captured_output::CapturedOutput;
 use super::output_capture_error::OutputCaptureError;
 use super::output_collector::collect_output;
-use super::output_collector::collect_output_results;
 use super::output_collector::join_output_reader;
 use super::output_collector::output_cleanup_failure;
 use super::output_collector::split_output_result;
@@ -154,10 +153,14 @@ impl CommandIo {
     }
 
     /// Collects completed stdout and stderr results and reports read failures.
-    pub(in crate::command_runner) fn poll_read_failure(&mut self) -> bool {
+    pub(in crate::command_runner) fn poll_read_failure(&mut self) -> Option<OutputStream> {
         let stdout_failed = self.stdout_reader.poll_read_failure();
         let stderr_failed = self.stderr_reader.poll_read_failure();
-        stdout_failed || stderr_failed
+        match (stdout_failed, stderr_failed) {
+            (true, _) => Some(OutputStream::Stdout),
+            (_, true) => Some(OutputStream::Stderr),
+            (false, false) => None,
+        }
     }
 
     /// Collects output from all helper threads.
@@ -236,6 +239,25 @@ impl CommandIo {
     where
         F: FnOnce() -> Result<Duration, TimeError>,
     {
+        self.cancel_and_collect_with_preferred_stream(command, status, None, elapsed)
+    }
+
+    /// Cancels and collects helpers while preferring failures from the stream
+    /// that triggered monitored termination.
+    pub(in crate::command_runner) fn cancel_and_collect_with_preferred_stream<F>(
+        self,
+        command: &str,
+        status: std::process::ExitStatus,
+        preferred_stream: Option<OutputStream>,
+        elapsed: F,
+    ) -> (
+        Result<CommandOutput, CommandError>,
+        Vec<CommandCleanupFailure>,
+        PendingIoHelpers,
+    )
+    where
+        F: FnOnce() -> Result<Duration, TimeError>,
+    {
         self.stop_session_bridge();
         let Self {
             stdout_reader,
@@ -275,13 +297,14 @@ impl CommandIo {
                     Some(StdinWriterFinish::Detached(writer)) => (Ok(()), Some(writer)),
                     None => (Ok(()), None),
                 };
-                let output = collect_output_results(
+                let output = super::output_collector::collect_output_results_with_preferred_stream(
                     command,
                     status,
                     elapsed(),
                     stdout_output,
                     stderr_output,
                     stdin_output,
+                    preferred_stream,
                 );
                 (
                     output,
@@ -907,8 +930,8 @@ mod tests {
             thread::yield_now();
         }
 
-        assert!(io.poll_read_failure());
-        assert!(io.poll_read_failure());
+        assert_eq!(io.poll_read_failure(), Some(crate::OutputStream::Stdout));
+        assert_eq!(io.poll_read_failure(), Some(crate::OutputStream::Stdout));
         assert!(io.is_finished());
         let failures = io.cancel_and_join("command");
         assert_eq!(failures.len(), 2);

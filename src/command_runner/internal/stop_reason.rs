@@ -16,6 +16,7 @@ use qubit_clock::TimeError;
 use crate::CommandError;
 use crate::CommandErrorReason;
 use crate::CommandOutput;
+use crate::OutputStream;
 
 /// Primary reason that a running command must be stopped.
 #[derive(Debug)]
@@ -45,6 +46,8 @@ pub(super) enum StopReason {
     OutputReadFailed {
         /// Direct-child status already observed while collecting output.
         status: Option<ExitStatus>,
+        /// Stream whose read failure triggered process termination.
+        stream: OutputStream,
     },
     /// Waiting for the direct child failed.
     WaitFailed(
@@ -72,7 +75,7 @@ impl StopReason {
             Self::TimedOut { status, .. }
             | Self::Cancelled { status }
             | Self::OutputLimitExceeded { status, .. }
-            | Self::OutputReadFailed { status }
+            | Self::OutputReadFailed { status, .. }
             | Self::TimeFailed { status, .. } => *status,
             Self::WaitFailed(_) => None,
         }
@@ -204,7 +207,10 @@ mod tests {
 
     #[test]
     fn test_output_read_stop_invariant_fallback_does_not_claim_a_stream() {
-        let reason = StopReason::OutputReadFailed { status: None };
+        let reason = StopReason::OutputReadFailed {
+            status: None,
+            stream: OutputStream::Stdout,
+        };
         let error = reason.into_primary_error("command", None);
 
         assert_eq!(error.kind(), CommandErrorKind::WaitFailed);

@@ -376,6 +376,27 @@ pub(in crate::command_runner) fn collect_output_results(
     stderr_result: Result<CapturedOutput, OutputCaptureError>,
     stdin_result: Result<(), CommandError>,
 ) -> Result<CommandOutput, CommandError> {
+    collect_output_results_with_preferred_stream(
+        command,
+        status,
+        elapsed_result,
+        stdout_result,
+        stderr_result,
+        stdin_result,
+        None,
+    )
+}
+
+/// Maps completed helpers while preferring the monitored failure stream.
+pub(in crate::command_runner) fn collect_output_results_with_preferred_stream(
+    command: &str,
+    status: ExitStatus,
+    elapsed_result: Result<Duration, TimeError>,
+    stdout_result: Result<CapturedOutput, OutputCaptureError>,
+    stderr_result: Result<CapturedOutput, OutputCaptureError>,
+    stdin_result: Result<(), CommandError>,
+    preferred_stream: Option<OutputStream>,
+) -> Result<CommandOutput, CommandError> {
     let (stdout, stdout_failures) = split_output_result(stdout_result);
     let (stderr, stderr_failures) = split_output_result(stderr_result);
     let mut stdout_failures = stdout_failures.into_iter();
@@ -407,7 +428,9 @@ pub(in crate::command_runner) fn collect_output_results(
         Ok(elapsed) => elapsed,
     };
 
-    if let Some(failure) = stdout_failures.next() {
+    if preferred_stream != Some(OutputStream::Stderr)
+        && let Some(failure) = stdout_failures.next()
+    {
         let mut cleanup_failures = Vec::new();
         cleanup_failures.extend(stdout_failures.map(|failure| output_cleanup_failure(OutputStream::Stdout, failure)));
         cleanup_failures.extend(stderr_failures.map(|failure| output_cleanup_failure(OutputStream::Stderr, failure)));
@@ -430,6 +453,7 @@ pub(in crate::command_runner) fn collect_output_results(
 
     if let Some(failure) = stderr_failures.next() {
         let mut cleanup_failures = Vec::new();
+        cleanup_failures.extend(stdout_failures.map(|failure| output_cleanup_failure(OutputStream::Stdout, failure)));
         cleanup_failures.extend(stderr_failures.map(|failure| output_cleanup_failure(OutputStream::Stderr, failure)));
         if let Some(error) = stdin_error
             && let Some(failure) = error.into_cleanup_failure()
@@ -444,6 +468,26 @@ pub(in crate::command_runner) fn collect_output_results(
             failure,
             stderr,
             Some(stdout),
+        )
+        .with_cleanup_failures(cleanup_failures));
+    }
+
+    if let Some(failure) = stdout_failures.next() {
+        let mut cleanup_failures = Vec::new();
+        cleanup_failures.extend(stdout_failures.map(|failure| output_cleanup_failure(OutputStream::Stdout, failure)));
+        if let Some(error) = stdin_error
+            && let Some(failure) = error.into_cleanup_failure()
+        {
+            cleanup_failures.push(failure);
+        }
+        return Err(map_output_reader_error(
+            command,
+            status,
+            elapsed,
+            OutputStream::Stdout,
+            failure,
+            stdout,
+            Some(stderr),
         )
         .with_cleanup_failures(cleanup_failures));
     }
@@ -1672,6 +1716,83 @@ mod tests {
         ));
         let output = error.output().expect("partial output should be retained");
         assert_eq!(output.stdout(), b"stdout");
+        assert_eq!(output.stderr(), b"partial-stderr");
+    }
+
+    #[test]
+    fn test_monitored_stderr_read_failure_precedes_stdout_tee_failure() {
+        let error = super::collect_output_results_with_preferred_stream(
+            "command",
+            status(0),
+            Ok(Duration::from_secs(1)),
+            Err(OutputCaptureError::Write {
+                path: "stdout.log".into(),
+                source: io::Error::other("stdout tee failed first"),
+                output: captured(b"partial-stdout", false, false),
+            }),
+            Err(OutputCaptureError::Read {
+                source: io::Error::other("stderr read triggered termination"),
+                output: captured(b"partial-stderr", false, false),
+            }),
+            Ok(()),
+            Some(OutputStream::Stderr),
+        )
+        .expect_err("the monitored stderr read failure should be primary");
+
+        assert!(matches!(
+            error.reason(),
+            CommandErrorReason::ReadOutputFailed {
+                stream: OutputStream::Stderr,
+                source,
+            } if source.to_string() == "stderr read triggered termination"
+        ));
+        assert!(matches!(
+            error.cleanup_failures(),
+            [CommandCleanupFailure::StdoutWrite { path, source }]
+                if path == Path::new("stdout.log")
+                    && source.to_string() == "stdout tee failed first"
+        ));
+        let output = error.output().expect("both partial captures should be retained");
+        assert_eq!(output.stdout(), b"partial-stdout");
+        assert_eq!(output.stderr(), b"partial-stderr");
+        assert!(!output.stdout_complete());
+        assert!(!output.stderr_complete());
+    }
+
+    #[test]
+    fn test_monitored_stream_preserves_earlier_same_stream_tee_failure() {
+        let error = super::collect_output_results_with_preferred_stream(
+            "command",
+            status(0),
+            Ok(Duration::from_secs(1)),
+            Ok(captured(b"partial-stdout", false, false)),
+            Err(OutputCaptureError::ReadAfterWrite {
+                path: "stderr.log".into(),
+                write_source: io::Error::other("stderr tee failed first"),
+                read_source: io::Error::other("stderr read triggered termination"),
+                output: captured(b"partial-stderr", false, false),
+            }),
+            Ok(()),
+            Some(OutputStream::Stderr),
+        )
+        .expect_err("the earlier tee failure on the triggering stream should remain primary");
+
+        assert!(matches!(
+            error.reason(),
+            CommandErrorReason::WriteOutputFailed {
+                stream: OutputStream::Stderr,
+                path,
+                source,
+            } if path == Path::new("stderr.log")
+                && source.to_string() == "stderr tee failed first"
+        ));
+        assert!(matches!(
+            error.cleanup_failures(),
+            [CommandCleanupFailure::StderrRead { source }]
+                if source.to_string() == "stderr read triggered termination"
+        ));
+        let output = error.output().expect("both partial captures should be retained");
+        assert_eq!(output.stdout(), b"partial-stdout");
         assert_eq!(output.stderr(), b"partial-stderr");
     }
 
