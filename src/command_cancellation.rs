@@ -6,8 +6,7 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+use qubit_atomic::atomic::primitive::AtomicBool;
 
 /// A one-shot cancellation handle for a running
 /// [`CommandRunner`](crate::CommandRunner).
@@ -66,7 +65,7 @@ impl CommandCancellation {
     /// return its normal result.
     #[inline]
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.cancelled.store(true);
     }
 
     /// Reports whether cancellation has been requested.
@@ -78,6 +77,6 @@ impl CommandCancellation {
     #[must_use]
     #[inline]
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        self.cancelled.load()
     }
 }

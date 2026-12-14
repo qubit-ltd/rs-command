@@ -9,11 +9,11 @@
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 #[cfg(all(test, windows))]
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
+
+use qubit_atomic::atomic::primitive::AtomicBool;
 
 use super::io_cancellation_token::IoCancellationToken;
 
@@ -119,7 +119,7 @@ impl IoCancellation {
     ///
     /// * `T` - Type of helper thread result.
     pub(in crate::command_runner) fn cancel<T>(&self, join: &JoinHandle<T>) -> io::Result<()> {
-        self.cancelled.store(true, Ordering::Release);
+        self.cancelled.store(true);
         #[cfg(test)]
         if let Some(raw_os_error) = self.test_raw_os_error {
             let result = Err(io::Error::from_raw_os_error(raw_os_error));

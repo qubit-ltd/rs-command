@@ -17,7 +17,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Barrier;
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -104,11 +103,11 @@ impl CancellableReader for ProductionPipeReader {
     }
 }
 
-struct CountedFileWriter(File, Arc<std::sync::atomic::AtomicUsize>);
+struct CountedFileWriter(File, Arc<qubit_atomic::atomic::primitive::AtomicUsize>);
 
 impl Write for CountedFileWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.1.fetch_add(1, Ordering::AcqRel);
+        self.1.fetch_add(1);
         self.0.write(bytes)
     }
 
@@ -117,7 +116,7 @@ impl Write for CountedFileWriter {
     }
 }
 
-struct ReadEntry(File, mpsc::Sender<ProbeEvent>, Arc<std::sync::atomic::AtomicBool>, bool);
+struct ReadEntry(File, mpsc::Sender<ProbeEvent>, Arc<qubit_atomic::atomic::primitive::AtomicBool>, bool);
 
 impl Read for ReadEntry {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -130,7 +129,7 @@ impl Read for ReadEntry {
             Instant::now(),
             result.as_ref().ok().copied(),
             result.as_ref().err().and_then(io::Error::raw_os_error),
-            self.2.load(Ordering::Acquire),
+            self.2.load(),
         ));
         result
     }
@@ -138,7 +137,7 @@ impl Read for ReadEntry {
 
 struct TeeEntry(File, mpsc::Sender<ProbeEvent>);
 
-struct StdinWriteEntry(File, mpsc::Sender<ProbeEvent>, Arc<std::sync::atomic::AtomicBool>);
+struct StdinWriteEntry(File, mpsc::Sender<ProbeEvent>, Arc<qubit_atomic::atomic::primitive::AtomicBool>);
 
 impl Write for StdinWriteEntry {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
@@ -148,7 +147,7 @@ impl Write for StdinWriteEntry {
             Instant::now(),
             result.as_ref().ok().copied(),
             result.as_ref().err().and_then(io::Error::raw_os_error),
-            self.2.load(Ordering::Acquire),
+            self.2.load(),
         ));
         result
     }
@@ -643,7 +642,7 @@ fn run_real_probe(scenario: &str) {
             first_cancel_return.duration_since(attempt_start).as_nanos(),
             first_cancel_succeeded,
             first_cancel.as_ref().err().and_then(io::Error::raw_os_error),
-            token_observer.load(Ordering::Acquire),
+            token_observer.load(),
         );
         if let Err(source) = first_cancel {
             first_cancel_errors.push(source.raw_os_error());
@@ -819,7 +818,7 @@ fn run_production_command_io_probe() {
     let read_events = Arc::new(Mutex::new(read_event_rx));
     let tee_file = tempfile::NamedTempFile::new().expect("ordinary tee file should be created");
     let tee_path = tee_file.path().to_path_buf();
-    let tee_entries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tee_entries = Arc::new(qubit_atomic::atomic::primitive::AtomicUsize::new(0));
     let tee = OutputTee::new(
         Box::new(CountedFileWriter(
             tee_file.reopen().expect("ordinary tee file should reopen"),
@@ -882,7 +881,7 @@ fn run_production_command_io_probe() {
         ProductionReadEvent::Return(bytes, error) => (bytes, error),
         ProductionReadEvent::Entry => panic!("source read entered twice without a return"),
     };
-    let tee_write_entries = tee_entries.load(Ordering::Acquire);
+    let tee_write_entries = tee_entries.load();
     let tee_len = tee_file
         .as_file()
         .metadata()

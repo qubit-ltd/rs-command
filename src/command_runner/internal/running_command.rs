@@ -699,13 +699,13 @@ mod tests {
     use std::sync::Condvar;
     use std::sync::Mutex;
     use std::sync::Weak;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
     use std::time::Instant;
+
+    use qubit_atomic::atomic::primitive::AtomicBool;
+    use qubit_atomic::atomic::primitive::AtomicUsize;
 
     use process_wrap::std::ChildWrapper;
     use qubit_clock::ClockDomain;
@@ -771,7 +771,7 @@ mod tests {
         let (gate_tx, gate_rx) = std::sync::mpsc::channel();
         let gate_guard = CleanupGate(gate_tx);
         let owner = ReaperOwner::new(move || {
-            observed.fetch_add(1, Ordering::SeqCst);
+            observed.seq_cst().fetch_add(1);
             started_tx.send(()).unwrap();
             gate_rx.recv().unwrap();
             cleanup_observer.complete();
@@ -786,7 +786,7 @@ mod tests {
             }),
         );
 
-        assert_eq!(cleanups.load(Ordering::SeqCst), 0);
+        assert_eq!(cleanups.load_seq_cst(), 0);
         let owner = observer
             .take_local_cleanup_owner()
             .expect("failed handoff owner should be retained locally");
@@ -795,7 +795,7 @@ mod tests {
         assert!(!observer.is_complete());
         drop(gate_guard);
         cleanup.join().unwrap();
-        assert_eq!(cleanups.load(Ordering::SeqCst), 1);
+        assert_eq!(cleanups.load_seq_cst(), 1);
         assert!(observer.is_complete());
         completed.recv_timeout(Duration::from_secs(1)).unwrap();
     }
@@ -823,7 +823,7 @@ mod tests {
         }
 
         fn now(&self) -> MonotonicInstant {
-            self.now_calls.fetch_add(1, Ordering::SeqCst);
+            self.now_calls.seq_cst().fetch_add(1);
             self.inner.now()
         }
 
@@ -843,7 +843,7 @@ mod tests {
         }
 
         fn at(&self, _deadline: MonotonicInstant) -> Result<TimerFuture, TimeError> {
-            self.at_calls.fetch_add(1, Ordering::SeqCst);
+            self.at_calls.seq_cst().fetch_add(1);
             Ok(Box::pin(async { Ok(()) }))
         }
     }
@@ -854,7 +854,7 @@ mod tests {
         }
 
         fn at(&self, _deadline: MonotonicInstant) -> Result<TimerFuture, TimeError> {
-            self.at_calls.fetch_add(1, Ordering::SeqCst);
+            self.at_calls.seq_cst().fetch_add(1);
             Err(TimeError::InstantOverflow)
         }
     }
@@ -1491,7 +1491,7 @@ mod tests {
 
         let error = expect_error(result, "budget-only monitoring should consult its timer");
         assert_eq!(error.kind(), CommandErrorKind::TimeFailed);
-        assert_eq!(at_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(at_calls.load_seq_cst(), 1);
     }
 
     #[test]
@@ -1894,7 +1894,7 @@ mod tests {
             at_calls: Arc::clone(&at_calls),
         });
         let started_at = timer.clock().now();
-        let samples_before_wait = now_calls.load(Ordering::SeqCst);
+        let samples_before_wait = now_calls.load_seq_cst();
         let mut command = RunningCommand::new(
             "test command".to_owned(),
             ManagedChildProcess::new(Box::new(child), true),
@@ -1906,8 +1906,8 @@ mod tests {
         );
 
         assert!(matches!(command.wait_for_event(None), RunEvent::Exited(value) if value.success()));
-        assert_eq!(at_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(now_calls.load(Ordering::SeqCst), samples_before_wait + 1);
+        assert_eq!(at_calls.load_seq_cst(), 1);
+        assert_eq!(now_calls.load_seq_cst(), samples_before_wait + 1);
     }
 
     #[test]
@@ -1931,7 +1931,7 @@ mod tests {
                 start_gate: None,
                 total_budget: None,
                 capacity_lease: Some(ReservationLease::new(move || {
-                    released.fetch_add(1, Ordering::SeqCst);
+                    released.seq_cst().fetch_add(1);
                 })),
                 reaper_observer: None,
                 session_bridge: None,
@@ -1950,7 +1950,7 @@ mod tests {
         ));
         assert!(error.output().is_none());
         assert!(error.cleanup_failures().is_empty());
-        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(releases.load_seq_cst(), 1);
         assert!(calls.lock().unwrap().iter().any(|call| call == "child.kill"));
     }
 
@@ -1971,7 +1971,7 @@ mod tests {
 
         let error = expect_error(result, "budget-only helper monitoring should consult its timer");
         assert_eq!(error.kind(), CommandErrorKind::TimeFailed);
-        assert_eq!(at_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(at_calls.load_seq_cst(), 1);
     }
 
     fn exceeded_total_budget() -> Arc<TotalOutputBudget> {
@@ -2007,7 +2007,7 @@ mod tests {
 
     impl Drop for HelperRelease {
         fn drop(&mut self) {
-            self.release.store(true, Ordering::Release);
+            self.release.store(true);
             while self.worker_lifetime.upgrade().is_some() {
                 thread::yield_now();
             }
@@ -2023,8 +2023,8 @@ mod tests {
         let worker_lifetime_ref = Arc::clone(&worker_lifetime);
         let join = thread::spawn(move || {
             let _worker_lifetime_ref = worker_lifetime_ref;
-            worker_started.store(true, Ordering::Release);
-            while !worker_release.load(Ordering::Acquire) {
+            worker_started.store(true);
+            while !worker_release.load() {
                 thread::yield_now();
             }
             Ok(CapturedOutput {
@@ -2033,7 +2033,7 @@ mod tests {
                 complete: true,
             })
         });
-        while !started.load(Ordering::Acquire) {
+        while !started.load() {
             thread::yield_now();
         }
         (
@@ -2059,13 +2059,13 @@ mod tests {
         let worker_lifetime_ref = Arc::clone(&worker_lifetime);
         let join = thread::spawn(move || {
             let _worker_lifetime_ref = worker_lifetime_ref;
-            worker_started.store(true, Ordering::Release);
-            while !worker_release.load(Ordering::Acquire) {
+            worker_started.store(true);
+            while !worker_release.load() {
                 thread::yield_now();
             }
             Ok(CapturedOutput::default())
         });
-        while !started.load(Ordering::Acquire) {
+        while !started.load() {
             thread::yield_now();
         }
         (
@@ -2269,9 +2269,9 @@ mod tests {
 
     #[test]
     fn test_termination_uncertainty_hands_child_helpers_and_capacity_to_reaper() {
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::atomic::Ordering;
         use std::time::Duration;
+
+        use qubit_atomic::atomic::primitive::AtomicUsize;
 
         use crate::execution::backend::ReaperObserver;
         use crate::execution::contracts::ReservationLease;
@@ -2288,7 +2288,7 @@ mod tests {
         let releases = Arc::new(AtomicUsize::new(0));
         let released = Arc::clone(&releases);
         let lease = ReservationLease::new(move || {
-            released.fetch_add(1, Ordering::SeqCst);
+            released.seq_cst().fetch_add(1);
         });
         let (observer, completed) = ReaperObserver::pair();
         let started = ManualMonotonicClock::new_shared();
@@ -2319,19 +2319,19 @@ mod tests {
         assert!(observer.is_pending());
         // Keep the reaper from finishing its I/O join until the lease-retention
         // assertion is observed. `mark_pending` precedes asynchronous cleanup.
-        assert_eq!(releases.load(Ordering::SeqCst), 0);
-        reader_release.release.store(true, Ordering::Release);
+        assert_eq!(releases.load_seq_cst(), 0);
+        reader_release.release.store(true);
         completed
             .recv_timeout(Duration::from_secs(3))
             .expect("reaper should finish the transferred owner");
-        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(releases.load_seq_cst(), 1);
     }
 
     #[test]
     fn test_uncertain_termination_keeps_output_limit_primary_and_budget_snapshot() {
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::atomic::Ordering;
         use std::time::Duration;
+
+        use qubit_atomic::atomic::primitive::AtomicUsize;
 
         use crate::execution::backend::ReaperObserver;
         use crate::execution::contracts::ReservationLease;
@@ -2341,7 +2341,7 @@ mod tests {
         let releases = Arc::new(AtomicUsize::new(0));
         let released = Arc::clone(&releases);
         let lease = ReservationLease::new(move || {
-            released.fetch_add(1, Ordering::SeqCst);
+            released.seq_cst().fetch_add(1);
         });
         let (observer, completed) = ReaperObserver::pair();
         let started = ManualMonotonicClock::new_shared();
@@ -2387,14 +2387,14 @@ mod tests {
         assert!(captured.stdout_truncated());
         assert!(!captured.stdout_complete());
         assert!(observer.is_pending());
-        assert_eq!(releases.load(Ordering::SeqCst), 0);
+        assert_eq!(releases.load_seq_cst(), 0);
 
-        reader_release.release.store(true, Ordering::Release);
+        reader_release.release.store(true);
         completed
             .recv_timeout(Duration::from_secs(3))
             .expect("reaper should finish helper cleanup and release the lease");
         assert!(observer.is_complete());
-        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(releases.load_seq_cst(), 1);
     }
 
     #[test]
@@ -2414,7 +2414,7 @@ mod tests {
         let releases = Arc::new(AtomicUsize::new(0));
         let release_counter = Arc::clone(&releases);
         let lease = ReservationLease::new(move || {
-            release_counter.fetch_add(1, Ordering::SeqCst);
+            release_counter.seq_cst().fetch_add(1);
         });
         let (observer, completed) = ReaperObserver::pair();
         let clock = ManualMonotonicClock::new_shared();
@@ -2443,7 +2443,7 @@ mod tests {
         );
         assert_eq!(error.kind(), CommandErrorKind::Cancelled);
         assert!(observer.is_pending());
-        assert_eq!(releases.load(Ordering::SeqCst), 0);
+        assert_eq!(releases.load_seq_cst(), 0);
 
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -2460,8 +2460,8 @@ mod tests {
             assert!(Instant::now() < deadline, "reaper should reach its first wait retry");
             thread::yield_now();
         }
-        assert_eq!(releases.load(Ordering::SeqCst), 0);
-        reader_release.release.store(true, Ordering::Release);
+        assert_eq!(releases.load_seq_cst(), 0);
+        reader_release.release.store(true);
         completed
             .recv_timeout(Duration::from_secs(3))
             .expect("reaper should finish cleanup after a later successful attempt");
@@ -2483,7 +2483,7 @@ mod tests {
                 "tree.wait"
             ]
         );
-        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(releases.load_seq_cst(), 1);
     }
 
     fn running_with_elapsed_failure(child: ManagedChildProcess, io: CommandIo) -> RunningCommand {

@@ -348,9 +348,9 @@ mod tests {
     use std::process::Command as ProcessCommand;
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
+
+    use qubit_atomic::atomic::primitive::AtomicBool;
 
     use qubit_clock::TimeError;
 
@@ -375,8 +375,7 @@ mod tests {
 
     #[test]
     fn test_startup_abort_retains_cleanup_when_reaper_start_fails() {
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::atomic::Ordering;
+        use qubit_atomic::atomic::primitive::AtomicUsize;
 
         use crate::execution::backend::HandoffFailure;
         use crate::execution::backend::HandoffFailureKind;
@@ -392,7 +391,7 @@ mod tests {
         let (gate_tx, gate_rx) = mpsc::channel();
         let gate_guard = CleanupGate(gate_tx);
         let owner = ReaperOwner::new(move || {
-            observed.fetch_add(1, Ordering::SeqCst);
+            observed.seq_cst().fetch_add(1);
             started_tx.send(()).unwrap();
             gate_rx.recv().unwrap();
             cleanup_observer.complete();
@@ -407,7 +406,7 @@ mod tests {
             }),
         );
 
-        assert_eq!(cleanup_count.load(Ordering::SeqCst), 0);
+        assert_eq!(cleanup_count.load_seq_cst(), 0);
         let owner = observer
             .take_local_cleanup_owner()
             .expect("failed handoff owner should be retained locally");
@@ -416,7 +415,7 @@ mod tests {
         assert!(!observer.is_complete());
         drop(gate_guard);
         cleanup.join().unwrap();
-        assert_eq!(cleanup_count.load(Ordering::SeqCst), 1);
+        assert_eq!(cleanup_count.load_seq_cst(), 1);
         assert!(observer.is_complete());
         completed.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
     }
@@ -446,7 +445,7 @@ mod tests {
         let (observer, completed) = ReaperObserver::pair();
         let released = Arc::new(AtomicBool::new(false));
         let lease_released = Arc::clone(&released);
-        let lease = ReservationLease::new(move || lease_released.store(true, Ordering::SeqCst));
+        let lease = ReservationLease::new(move || lease_released.store_seq_cst(true));
         let (unblock_tx, unblock_rx) = mpsc::channel();
         let (cancel, _token) = IoCancellation::pair().expect("cancellation should initialize");
         let reader = OutputReader::new(
@@ -475,13 +474,13 @@ mod tests {
         assert_eq!(error.kind(), CommandErrorKind::TimeFailed);
         assert!(observer.is_pending());
         thread::sleep(Duration::from_millis(30));
-        assert!(!released.load(Ordering::SeqCst));
+        assert!(!released.load_seq_cst());
 
         unblock_tx.send(()).expect("helper should be released");
         completed
             .recv_timeout(Duration::from_secs(3))
             .expect("reaper should finish child and helper cleanup");
-        assert!(released.load(Ordering::SeqCst));
+        assert!(released.load_seq_cst());
         assert!(
             calls
                 .lock()
@@ -503,7 +502,7 @@ mod tests {
         use crate::execution::contracts::ReservationLease;
 
         let (observer, completed) = ReaperObserver::pair();
-        let helpers_finished = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let helpers_finished = Arc::new(qubit_atomic::atomic::primitive::AtomicUsize::new(0));
         let stderr_finished = Arc::clone(&helpers_finished);
         let (stderr_cancel, stderr_token) = IoCancellation::pair().expect("stderr cancellation should initialize");
         let stderr_reader = OutputReader::new(
@@ -511,7 +510,7 @@ mod tests {
                 while !stderr_token.is_cancelled() {
                     std::thread::yield_now();
                 }
-                stderr_finished.fetch_add(1, Ordering::SeqCst);
+                stderr_finished.seq_cst().fetch_add(1);
                 Ok(CapturedOutput::default())
             }),
             stderr_cancel,
@@ -523,14 +522,14 @@ mod tests {
                 while !stdin_token.is_cancelled() {
                     std::thread::yield_now();
                 }
-                stdin_finished.fetch_add(1, Ordering::SeqCst);
+                stdin_finished.seq_cst().fetch_add(1);
                 Ok(())
             }),
             stdin_cancel,
         );
         let capacity_released = Arc::new(AtomicBool::new(false));
         let released = Arc::clone(&capacity_released);
-        let capacity_lease = ReservationLease::new(move || released.store(true, Ordering::SeqCst));
+        let capacity_lease = ReservationLease::new(move || released.store_seq_cst(true));
         let mut guard = StartingCommand::new_managed(
             "redacted",
             ManagedChildProcess::new(raw_child(), false),
@@ -558,8 +557,8 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(3))
             .expect("reaper should cancel helpers before signaling completion");
         assert!(observer.is_complete());
-        assert_eq!(helpers_finished.load(Ordering::SeqCst), 2);
-        assert!(capacity_released.load(Ordering::SeqCst));
+        assert_eq!(helpers_finished.load_seq_cst(), 2);
+        assert!(capacity_released.load_seq_cst());
     }
 
     #[cfg(feature = "async")]
@@ -630,10 +629,10 @@ mod tests {
     #[cfg(feature = "async")]
     #[test]
     fn test_managed_abort_waits_for_stderr_and_stdin_helpers_before_releasing_lease() {
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::atomic::Ordering;
         use std::time::Duration;
         use std::time::Instant;
+
+        use qubit_atomic::atomic::primitive::AtomicUsize;
 
         use super::super::captured_output::CapturedOutput;
         use super::super::io_cancellation::IoCancellation;
@@ -664,13 +663,13 @@ mod tests {
                 stdout_bridge
                     .write_stdout(b"blocked startup output")
                     .expect("managed startup abort should wake the blocked writer");
-                while !stdout_token.is_cancelled() && !stdout_force_release.load(Ordering::Acquire) {
+                while !stdout_token.is_cancelled() && !stdout_force_release.load() {
                     std::thread::yield_now();
                 }
                 if stdout_token.is_cancelled() {
-                    stdout_cancellations_seen.fetch_add(1, Ordering::AcqRel);
+                    stdout_cancellations_seen.fetch_add(1);
                 }
-                while !stdout_force_release.load(Ordering::Acquire) {
+                while !stdout_force_release.load() {
                     std::thread::yield_now();
                 }
                 Ok(CapturedOutput::default())
@@ -684,13 +683,13 @@ mod tests {
         let stderr_cancellations_seen = Arc::clone(&cancellations_seen);
         let stderr_reader = OutputReader::new(
             std::thread::spawn(move || {
-                while !stderr_token.is_cancelled() && !stderr_force_release.load(Ordering::Acquire) {
+                while !stderr_token.is_cancelled() && !stderr_force_release.load() {
                     std::thread::yield_now();
                 }
                 if stderr_token.is_cancelled() {
-                    stderr_cancellations_seen.fetch_add(1, Ordering::AcqRel);
+                    stderr_cancellations_seen.fetch_add(1);
                 }
-                while !stderr_force_release.load(Ordering::Acquire) {
+                while !stderr_force_release.load() {
                     std::thread::yield_now();
                 }
                 Ok(CapturedOutput::default())
@@ -703,13 +702,13 @@ mod tests {
         let stdin_cancellations_seen = Arc::clone(&cancellations_seen);
         let stdin_writer = StdinWriter::new(
             std::thread::spawn(move || {
-                while !stdin_token.is_cancelled() && !stdin_force_release.load(Ordering::Acquire) {
+                while !stdin_token.is_cancelled() && !stdin_force_release.load() {
                     std::thread::yield_now();
                 }
                 if stdin_token.is_cancelled() {
-                    stdin_cancellations_seen.fetch_add(1, Ordering::AcqRel);
+                    stdin_cancellations_seen.fetch_add(1);
                 }
-                while !stdin_force_release.load(Ordering::Acquire) {
+                while !stdin_force_release.load() {
                     std::thread::yield_now();
                 }
                 Ok(())
@@ -720,7 +719,7 @@ mod tests {
         let (observer, completed) = ReaperObserver::pair();
         let lease_released = Arc::new(AtomicBool::new(false));
         let lease_released_by_owner = Arc::clone(&lease_released);
-        let lease = ReservationLease::new(move || lease_released_by_owner.store(true, Ordering::Release));
+        let lease = ReservationLease::new(move || lease_released_by_owner.store(true));
         let mut guard = StartingCommand::new_managed(
             "redacted",
             ManagedChildProcess::new(raw_child(), false),
@@ -741,14 +740,14 @@ mod tests {
 
         assert_eq!(error.kind(), CommandErrorKind::TimeFailed);
         let deadline = Instant::now() + Duration::from_secs(2);
-        while cancellations_seen.load(Ordering::Acquire) < 3 && Instant::now() < deadline {
+        while cancellations_seen.load() < 3 && Instant::now() < deadline {
             std::thread::yield_now();
         }
-        let all_helpers_cancelled = cancellations_seen.load(Ordering::Acquire) == 3;
-        assert!(!lease_released.load(Ordering::Acquire));
+        let all_helpers_cancelled = cancellations_seen.load() == 3;
+        assert!(!lease_released.load());
 
         // Always release test helpers so a regression cannot strand the reaper worker.
-        force_release.store(true, Ordering::Release);
+        force_release.store(true);
         completed
             .recv_timeout(Duration::from_secs(3))
             .expect("reaper should join every started helper");
@@ -758,7 +757,7 @@ mod tests {
             "reaper should cancel stdout, stderr, and stdin helpers"
         );
         assert!(observer.is_complete());
-        assert!(lease_released.load(Ordering::Acquire));
+        assert!(lease_released.load());
         assert!(bridge.stdout_incomplete());
     }
 
@@ -833,9 +832,9 @@ mod tests {
 
     #[test]
     fn test_startup_abort_cancels_every_initialized_helper_once() {
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::atomic::Ordering;
         use std::thread;
+
+        use qubit_atomic::atomic::primitive::AtomicUsize;
 
         use super::super::captured_output::CapturedOutput;
         use super::super::io_cancellation::IoCancellation;
@@ -856,7 +855,7 @@ mod tests {
                         while !token.is_cancelled() {
                             thread::yield_now();
                         }
-                        finished.fetch_add(1, Ordering::SeqCst);
+                        finished.seq_cst().fetch_add(1);
                         Err(io::Error::other("stdin failed"))
                     }),
                     cancel,
@@ -870,7 +869,7 @@ mod tests {
                         while !token.is_cancelled() {
                             thread::yield_now();
                         }
-                        finished.fetch_add(1, Ordering::SeqCst);
+                        finished.seq_cst().fetch_add(1);
                         Err(OutputCaptureError::Read {
                             source: io::Error::other("reader failed"),
                             output: CapturedOutput::default(),
@@ -892,7 +891,7 @@ mod tests {
                 None,
             ));
             assert_eq!(error.kind(), CommandErrorKind::TimeFailed);
-            assert_eq!(finished.load(Ordering::SeqCst), stage);
+            assert_eq!(finished.load_seq_cst(), stage);
             assert_eq!(
                 error.cleanup_failures().len(),
                 stage,

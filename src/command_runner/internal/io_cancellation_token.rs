@@ -10,8 +10,8 @@
 #[cfg(unix)]
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+
+use qubit_atomic::atomic::primitive::AtomicBool;
 
 /// Receives cancellation notifications from the owning command runner.
 #[derive(Debug)]
@@ -28,7 +28,7 @@ impl IoCancellationToken {
     #[must_use]
     #[inline]
     pub(in crate::command_runner) fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        self.cancelled.load()
     }
 
     /// Waits until a child-pipe descriptor is ready or cancellation is

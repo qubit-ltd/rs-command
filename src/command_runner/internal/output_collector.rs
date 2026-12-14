@@ -620,12 +620,12 @@ mod tests {
     use std::process::ExitStatus;
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
     #[cfg(unix)]
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
+
+    use qubit_atomic::atomic::primitive::AtomicBool;
 
     use qubit_clock::TimeError;
     use qubit_clock::TimerUnavailableError;
@@ -731,7 +731,7 @@ mod tests {
             }
             self.read = true;
             buffer[..6].copy_from_slice(b"output");
-            self.cancelled.store(true, Ordering::Release);
+            self.cancelled.store(true);
             Ok(6)
         }
     }
@@ -837,7 +837,7 @@ mod tests {
             match self.outcome {
                 AfterTeeFailure::ReadError => return Err(io::Error::from_raw_os_error(9)),
                 AfterTeeFailure::Eof => return Ok(0),
-                _ => self.cancelled.store(true, Ordering::Release),
+                _ => self.cancelled.store(true),
             }
             match self.outcome {
                 AfterTeeFailure::CancelWithBytes => {
@@ -1107,12 +1107,12 @@ mod tests {
             if self.fail_on_flush {
                 return Ok(bytes.len());
             }
-            self.cancelled.store(true, Ordering::Release);
+            self.cancelled.store(true);
             Err(io::Error::other("cancelled tee write"))
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            self.cancelled.store(true, Ordering::Release);
+            self.cancelled.store(true);
             Err(io::Error::other("cancelled tee flush"))
         }
     }
@@ -1762,7 +1762,7 @@ mod tests {
         let stdout_marker = Arc::clone(&stdout_done);
         let stdout = OutputReader::new(
             thread::spawn(move || {
-                stdout_marker.store(true, Ordering::Release);
+                stdout_marker.store(true);
                 Ok(captured(b"out", false, true))
             }),
             IoCancellation::pair().expect("stdout cancellation should initialize").0,
@@ -1771,7 +1771,7 @@ mod tests {
         let stderr_marker = Arc::clone(&stderr_done);
         let stderr = OutputReader::new(
             thread::spawn(move || {
-                stderr_marker.store(true, Ordering::Release);
+                stderr_marker.store(true);
                 Ok(captured(b"err", false, true))
             }),
             IoCancellation::pair().expect("stderr cancellation should initialize").0,
@@ -1781,8 +1781,8 @@ mod tests {
             "command",
             status(0),
             || {
-                assert!(stdout_done.load(Ordering::Acquire));
-                assert!(stderr_done.load(Ordering::Acquire));
+                assert!(stdout_done.load());
+                assert!(stderr_done.load());
                 Ok(Duration::from_millis(7))
             },
             stdout,

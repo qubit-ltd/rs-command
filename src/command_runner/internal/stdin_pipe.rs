@@ -501,7 +501,7 @@ mod tests {
     #[cfg(unix)]
     impl PollableStdin for CancelDuringWriteStdin {
         fn wait_writable(&self, cancellation: &IoCancellationToken) -> io::Result<bool> {
-            cancellation.cancelled.store(true, std::sync::atomic::Ordering::Release);
+            cancellation.cancelled.store(true);
             Ok(true)
         }
     }
@@ -510,8 +510,8 @@ mod tests {
     struct TestSessionBridge {
         input: Mutex<VecDeque<Vec<u8>>>,
         fail_read: bool,
-        stdin_closed: std::sync::atomic::AtomicBool,
-        stdin_broken_pipe: std::sync::atomic::AtomicBool,
+        stdin_closed: qubit_atomic::atomic::primitive::AtomicBool,
+        stdin_broken_pipe: qubit_atomic::atomic::primitive::AtomicBool,
     }
 
     #[cfg(unix)]
@@ -520,8 +520,8 @@ mod tests {
             Self {
                 input: Mutex::new(input.into_iter().collect()),
                 fail_read,
-                stdin_closed: std::sync::atomic::AtomicBool::new(false),
-                stdin_broken_pipe: std::sync::atomic::AtomicBool::new(false),
+                stdin_closed: qubit_atomic::atomic::primitive::AtomicBool::new(false),
+                stdin_broken_pipe: qubit_atomic::atomic::primitive::AtomicBool::new(false),
             }
         }
     }
@@ -548,11 +548,11 @@ mod tests {
         }
 
         fn close_stdin(&self) {
-            self.stdin_closed.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.stdin_closed.store_seq_cst(true);
         }
 
         fn record_stdin_broken_pipe(&self) {
-            self.stdin_broken_pipe.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.stdin_broken_pipe.store_seq_cst(true);
         }
     }
 
@@ -725,7 +725,7 @@ mod tests {
     #[test]
     fn test_write_stdin_until_cancelled_stops_and_preserves_write_errors() {
         let (_cancellation, token) = IoCancellation::pair().expect("cancellation pair should be created");
-        token.cancelled.store(true, std::sync::atomic::Ordering::Release);
+        token.cancelled.store(true);
         let mut cancelled_stdin = ScriptedStdin::new(true, []);
 
         write_stdin_until_cancelled(&mut cancelled_stdin, b"not written", &token)
@@ -803,7 +803,7 @@ mod tests {
 
         assert!(output.status.success());
         assert_eq!(output.stdout, b"prefixsession");
-        assert!(bridge.stdin_closed.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(bridge.stdin_closed.load_seq_cst());
     }
 
     #[cfg(unix)]
@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(error.kind(), CommandErrorKind::WriteInputFailed);
         assert!(output.status.success());
         assert!(output.stdout.is_empty());
-        assert!(bridge.stdin_closed.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(bridge.stdin_closed.load_seq_cst());
     }
 
     #[cfg(unix)]
@@ -853,8 +853,8 @@ mod tests {
         let status = child.wait().expect("test child should finish");
 
         assert!(status.success());
-        assert!(bridge.stdin_broken_pipe.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(bridge.stdin_closed.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(bridge.stdin_broken_pipe.load_seq_cst());
+        assert!(bridge.stdin_closed.load_seq_cst());
     }
 
     #[cfg(unix)]
@@ -875,7 +875,7 @@ mod tests {
         child.wait().expect("child should exit while queued input is written");
         join_stdin_writer("command", writer).expect("broken pipe is accepted after child exit");
 
-        assert!(bridge.stdin_broken_pipe.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(bridge.stdin_closed.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(bridge.stdin_broken_pipe.load_seq_cst());
+        assert!(bridge.stdin_closed.load_seq_cst());
     }
 }

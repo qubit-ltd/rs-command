@@ -611,11 +611,11 @@ fn detached_output() -> Result<CapturedOutput, OutputCaptureError> {
 mod tests {
     use std::io;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
     use std::thread;
     use std::time::Duration;
     use std::time::Instant;
+
+    use qubit_atomic::atomic::primitive::AtomicBool;
 
     use super::super::captured_output::CapturedOutput;
     use super::super::io_cancellation::IoCancellation;
@@ -699,7 +699,7 @@ mod tests {
 
     impl Drop for ReleaseOnDrop {
         fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
+            self.0.store(true);
         }
     }
 
@@ -788,7 +788,7 @@ mod tests {
         let worker_release = Arc::clone(release);
         OutputReader::new(
             thread::spawn(move || {
-                while !worker_release.load(Ordering::Acquire) {
+                while !worker_release.load() {
                     thread::yield_now();
                 }
                 Ok(CapturedOutput::default())
@@ -801,7 +801,7 @@ mod tests {
         let worker_release = Arc::clone(release);
         StdinWriter::new(
             thread::spawn(move || {
-                while !worker_release.load(Ordering::Acquire) {
+                while !worker_release.load() {
                     thread::yield_now();
                 }
                 Ok(())
@@ -892,7 +892,7 @@ mod tests {
             || {
                 let release = Arc::new(AtomicBool::new(false));
                 let release_on_drop = Arc::clone(&release);
-                let _release_guard = ReleaseGuard::new(move || release_on_drop.store(true, Ordering::Release));
+                let _release_guard = ReleaseGuard::new(move || release_on_drop.store(true));
                 let blocked = blocked_reader(&release, "stdout cancellation failed");
                 let (stderr_cancellation, _stderr_token) =
                     IoCancellation::pair().expect("stderr cancellation should create");
@@ -900,7 +900,7 @@ mod tests {
                 let started = Instant::now();
 
                 let failures = CommandIo::new(blocked, stderr, None).cancel_and_join("test command");
-                release.store(true, Ordering::Release);
+                release.store(true);
 
                 assert!(started.elapsed() >= HELPER_CANCELLATION_CONFIRMATION_TIMEOUT);
                 assert!(started.elapsed() < Duration::from_secs(1));
@@ -926,7 +926,7 @@ mod tests {
             || {
                 let release = Arc::new(AtomicBool::new(false));
                 let release_on_drop = Arc::clone(&release);
-                let _release_guard = ReleaseGuard::new(move || release_on_drop.store(true, Ordering::Release));
+                let _release_guard = ReleaseGuard::new(move || release_on_drop.store(true));
                 let stdout = blocked_reader(&release, "stdout cancellation failed");
                 let stderr = completed_reader(IoCancellation::pair().expect("stderr cancellation should initialize").0);
                 let status = std::process::Command::new("rustc")
@@ -936,7 +936,7 @@ mod tests {
 
                 let (result, failures) =
                     CommandIo::new(stdout, stderr, None).cancel_and_collect("command", status, || Ok(Duration::ZERO));
-                release.store(true, Ordering::Release);
+                release.store(true);
                 let output = result.expect("detaching a reader should still produce a command result");
 
                 assert!(output.stdout().is_empty());
@@ -1093,11 +1093,11 @@ mod tests {
             || {
                 let release = Arc::new(AtomicBool::new(false));
                 let release_on_drop = Arc::clone(&release);
-                let _release_guard = ReleaseGuard::new(move || release_on_drop.store(true, Ordering::Release));
+                let _release_guard = ReleaseGuard::new(move || release_on_drop.store(true));
                 let worker_release = Arc::clone(&release);
                 let reader = OutputReader::new(
                     thread::spawn(move || {
-                        while !worker_release.load(Ordering::Acquire) {
+                        while !worker_release.load() {
                             thread::yield_now();
                         }
                         Ok(CapturedOutput::default())
@@ -1108,7 +1108,7 @@ mod tests {
 
                 let failures = cancel_and_join_started_helpers("test command", Some(reader), None, None);
                 let elapsed = started.elapsed();
-                release.store(true, Ordering::Release);
+                release.store(true);
 
                 assert!(elapsed >= HELPER_CANCELLATION_CONFIRMATION_TIMEOUT);
                 assert!(matches!(
