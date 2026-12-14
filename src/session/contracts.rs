@@ -7,6 +7,7 @@
 // =============================================================================
 //! Session bridge and opaque endpoint state ports.
 mod session_bridge;
+#[cfg(feature = "async")]
 use std::io;
 #[cfg(feature = "async")]
 use std::task::Context;

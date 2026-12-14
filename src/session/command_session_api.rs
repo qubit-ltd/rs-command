@@ -7,8 +7,11 @@
 // =============================================================================
 //! Observation and endpoint accessors for managed command sessions.
 
+#[cfg(feature = "async")]
 use super::endpoints::CommandStderr;
+#[cfg(feature = "async")]
 use super::endpoints::CommandStdin;
+#[cfg(feature = "async")]
 use super::endpoints::CommandStdout;
 
 /// Frozen session observation and endpoint accessors implemented by T6.

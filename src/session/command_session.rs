@@ -7,8 +7,11 @@
 // =============================================================================
 //! Owned managed command session state.
 
+#[cfg(feature = "async")]
 use super::endpoints::CommandStderr;
+#[cfg(feature = "async")]
 use super::endpoints::CommandStdin;
+#[cfg(feature = "async")]
 use super::endpoints::CommandStdout;
 
 /// Streaming session owning its operation handle and any untaken endpoints.
