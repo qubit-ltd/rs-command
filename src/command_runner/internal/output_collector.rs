@@ -1721,7 +1721,7 @@ mod tests {
 
     #[test]
     fn test_monitored_stderr_read_failure_precedes_stdout_tee_failure() {
-        let error = collect_output_results_with_preferred_stream(
+        let error = super::collect_output_results_with_preferred_stream(
             "command",
             status(0),
             Ok(Duration::from_secs(1)),
@@ -1761,7 +1761,7 @@ mod tests {
 
     #[test]
     fn test_monitored_stream_preserves_earlier_same_stream_tee_failure() {
-        let error = collect_output_results_with_preferred_stream(
+        let error = super::collect_output_results_with_preferred_stream(
             "command",
             status(0),
             Ok(Duration::from_secs(1)),

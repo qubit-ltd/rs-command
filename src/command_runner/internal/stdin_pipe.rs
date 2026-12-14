@@ -430,7 +430,7 @@ mod tests {
     use super::write_stdin_session;
     #[cfg(unix)]
     use super::write_stdin_until_cancelled;
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "async"))]
     use crate::session::channel::SessionChannels;
     #[cfg(unix)]
     use crate::session::contracts::SessionBridge;
@@ -810,7 +810,7 @@ mod tests {
         assert!(bridge.stdin_closed.load_seq_cst());
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "async"))]
     #[test]
     fn test_session_stdin_stop_wakes_helper_blocked_on_empty_bridge() {
         let channels = SessionChannels::new();

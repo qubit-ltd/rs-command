@@ -1339,9 +1339,10 @@ mod tests {
             None,
         );
 
-        let error = running
-            .wait_for_completion(None)
-            .expect_err("stderr read failure should terminate the child");
+        let error = match running.wait_for_completion(None) {
+            Err(error) => error,
+            Ok(_) => panic!("stderr read failure should terminate the child"),
+        };
 
         assert!(matches!(
             error.reason(),
