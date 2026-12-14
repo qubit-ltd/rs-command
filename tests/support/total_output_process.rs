@@ -407,7 +407,8 @@ fn compile_fixture(directory: &Path) -> PathBuf {
 const FIXTURE_SOURCE: &str = r#"
 use std::fs;
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
 
