@@ -63,7 +63,7 @@ qubit-clock = "^0.14"
 qubit-redact = { version = "^0.11", default-features = false }
 qubit-operation = "^0.4"
 qubit-io = { version = "^0.20", default-features = false, optional = true }
-qubit-atomic = { version = "0.19", path = "../rs-atomic" }
+qubit-atomic = { version = "0.19" }
 
 [workspace.metadata.rs-infra]
 verify-path-dependency-branches = true
