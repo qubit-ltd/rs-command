@@ -59,10 +59,10 @@ process-wrap = { version = "^10.0", default-features = false, features = ["std",
 same-file = "^1.0"
 thiserror = "^2.0"
 
-qubit-clock = "^0.13"
+qubit-clock = "^0.14"
 qubit-redact = { version = "^0.11", default-features = false }
-qubit-operation = "^0.3"
-qubit-io = { version = "^0.19", default-features = false, optional = true }
+qubit-operation = "^0.4"
+qubit-io = { version = "^0.20", default-features = false, optional = true }
 qubit-atomic = { version = "0.19", path = "../rs-atomic" }
 
 [workspace.metadata.rs-infra]
